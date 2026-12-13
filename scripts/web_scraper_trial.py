@@ -22,6 +22,20 @@ from sssbot.source_discovery import BraveSourceSearch, SourceDiscovery, normalis
 USER_AGENT = "SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"
 
 
+class RobotsCheckError(RuntimeError):
+    """Robots policy could not be established; this is not a robots denial."""
+
+
+def classify_trial_status(errors, pages, feed_urls):
+    if pages or feed_urls:
+        return "success"
+    if errors and all(item.get("error") == "robots_policy_denied" for item in errors):
+        return "blocked"
+    if errors and all(item.get("deferral") for item in errors):
+        return "deferred"
+    return "failed" if errors else "empty"
+
+
 class RequestGovernanceTransport:
     """Wait only for the scraper's own minimum-interval gate, never publisher cooldowns."""
 
@@ -135,19 +149,45 @@ def main() -> int:
                     response = governed_transport.get(robots_url)
                     parser.parse(response.text.splitlines())
                     robots_cache[robots_url] = {"parser": parser, "status": response.status_code}
+                except AcquisitionDeferred as exc:
+                    robots_cache[robots_url] = {"parser": None, "deferred": str(exc)}
+                    robots_audit.append({
+                        "url": url, "robots_url": robots_url, "status": "deferred",
+                        "allowed": None, "error": str(exc),
+                        "deferral": {
+                            "domain": exc.domain,
+                            "cooldown_seconds": exc.cooldown_seconds,
+                            "cooldown_source": exc.cooldown_source,
+                            "deferral_reason": exc.deferral_reason,
+                        },
+                    })
+                    raise
                 except HTTPStatusError as exc:
                     if exc.status_code == 404:
                         parser.parse([])
                         robots_cache[robots_url] = {"parser": parser, "status": 404}
                     else:
-                        robots_cache[robots_url] = {"parser": None, "status": exc.status_code}
+                        error = f"HTTP {exc.status_code} while retrieving robots.txt"
+                        robots_cache[robots_url] = {"parser": None, "error": error}
+                        robots_audit.append({"url": url, "robots_url": robots_url,
+                                             "status": "check_failed", "allowed": None,
+                                             "error": error})
+                        raise RobotsCheckError(error) from exc
                 except Exception as exc:
-                    robots_cache[robots_url] = {"parser": None, "error": f"{type(exc).__name__}: {exc}"}
+                    error = f"{type(exc).__name__}: {exc}"
+                    robots_cache[robots_url] = {"parser": None, "error": error}
+                    robots_audit.append({"url": url, "robots_url": robots_url,
+                                         "status": "check_failed", "allowed": None,
+                                         "error": error})
+                    raise RobotsCheckError(f"Unable to retrieve robots.txt: {error}") from exc
             cached = robots_cache[robots_url]
-            allowed = bool(cached.get("parser") and cached["parser"].can_fetch(USER_AGENT, url))
+            if cached.get("parser") is None:
+                raise RobotsCheckError(cached.get("error") or cached.get("deferred") or
+                                       "Robots policy could not be established")
+            allowed = bool(cached["parser"].can_fetch(USER_AGENT, url))
             robots_audit.append({"url": url, "robots_url": robots_url,
                                  "status": cached.get("status"), "allowed": allowed,
-                                 "error": cached.get("error")})
+                                 "error": None})
             return allowed
 
         search = (BraveSourceSearch(os.environ["BRAVE_SEARCH_API_KEY"])
@@ -165,11 +205,9 @@ def main() -> int:
             discovery_data = result.to_dict()
             errors = discovery_data.get("errors", [])
             pages = discovery_data.get("scraped_pages", [])
-            deferred = bool(errors) and not pages and all(
-                "deferred" in str(item).lower() or "robots_policy_denied" in str(item)
-                for item in errors
+            status = classify_trial_status(
+                errors, pages, discovery_data.get("feed_urls", [])
             )
-            status = "success" if pages or discovery_data.get("feed_urls") else ("deferred" if deferred else "failed")
             report = {
                 "schema_version": 1, "trial": "http-dev-web-scraper",
                 "created_at": now.isoformat(),
@@ -203,6 +241,8 @@ def main() -> int:
                         sum(item["seconds"] for item in governed_transport.waits), 2
                     ),
                     "errors": len(errors),
+                    "blocked": sum(item.get("error") == "robots_policy_denied" for item in errors),
+                    "deferred": sum(bool(item.get("deferral")) for item in errors),
                 },
             }
         except Exception as exc:
