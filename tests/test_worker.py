@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from sssbot.queue import enqueue, stats
-from sssbot.worker import process_batch, load_handler
+from sssbot.worker import process_batch, load_handler, run_worker
 
 
 class WorkerTests(unittest.TestCase):
@@ -85,6 +85,21 @@ class WorkerTests(unittest.TestCase):
             )
         self.assertEqual(result["processed"], 0)
         self.assertEqual(result["retry"], 1)
+
+    def test_one_shot_worker_returns_nonzero_when_handler_fails(self):
+        enqueue(self.db, {"fingerprint": "worker-once-failure"})
+        result = run_worker(
+            self.db,
+            lambda _payload: (_ for _ in ()).throw(RuntimeError("failure")),
+            once=True,
+            base_delay_seconds=0,
+        )
+        self.assertEqual(result, 1)
+
+    def test_one_shot_worker_returns_zero_when_queue_is_processed(self):
+        enqueue(self.db, {"fingerprint": "worker-once-success"})
+        result = run_worker(self.db, lambda _payload: None, once=True)
+        self.assertEqual(result, 0)
 
 
 if __name__ == "__main__":
