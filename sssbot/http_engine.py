@@ -55,7 +55,7 @@ def validate_public_url(url: str, *, require_https: bool = True) -> str:
 class _Controller:
     def __init__(self, manager: DomainManager, *, timeout=20.0, connect_timeout=5.0,
                  max_bytes=10*1024*1024, max_redirects=5, require_https=True,
-                 domain_policy=None, allowed_redirect_hosts=None, user_agent="SSSBOT/1.0 (+https://github.com/jamesiswfh/SSSBOT-ALPHA; responsible research acquisition)"):
+                 domain_policy=None, allowed_redirect_hosts=None, user_agent="SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"):
         if timeout <= 0 or connect_timeout <= 0 or max_bytes < 1 or max_redirects < 0: raise ValueError("Invalid HTTP engine limits")
         self.manager, self.timeout, self.connect_timeout = manager, timeout, connect_timeout
         self.max_bytes, self.max_redirects, self.require_https = max_bytes, max_redirects, require_https

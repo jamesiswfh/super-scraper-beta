@@ -183,7 +183,7 @@ class SourceDiscoveryReport:
 
 
 class BraveSourceSearch:
-    """Small Brave Web Search adapter; requires BRAVE_SEARCH_API_KEY."""
+    """Small Brave Web Search adapter; requires an explicit caller-supplied API key."""
 
     ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
