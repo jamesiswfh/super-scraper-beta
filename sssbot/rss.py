@@ -282,6 +282,7 @@ def collect_feed(feed: dict[str, Any], defaults: dict[str, Any]) -> list[dict[st
         if str(identity) in seen:
             continue
         seen.add(str(identity))
+        article_body = _extract_feed_article_body(entry)
         results.append({
             "source_type": "rss_atom",
             "feed_name": name,
@@ -297,10 +298,10 @@ def collect_feed(feed: dict[str, Any], defaults: dict[str, Any]) -> list[dict[st
                 (final_url + "|" + str(identity)).encode("utf-8", "replace")
             ).hexdigest(),
             "collected_at": collected_at,
-            "article_body": _extract_feed_article_body(entry),
-            "body_source": "rss_content" if _extract_feed_article_body(entry) else None,
-            "body_status": "available" if _extract_feed_article_body(entry) else "pending_article_fetch",
-            "content_fetched": bool(_extract_feed_article_body(entry)),
+            "article_body": article_body,
+            "body_source": "rss_content" if article_body else None,
+            "body_status": "available" if article_body else "pending_article_fetch",
+            "content_fetched": bool(article_body),
         })
     return results
 
