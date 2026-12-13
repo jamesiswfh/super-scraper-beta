@@ -203,6 +203,38 @@ def parse_feed_payload(body: bytes):
     return parsed
 
 
+def _extract_feed_article_body(entry: dict[str, Any], *, max_chars: int = 100_000) -> str | None:
+    """Extract a full-text body supplied by RSS content:encoded or Atom content.
+
+    Summary/description fields are deliberately not treated as article bodies.
+    """
+    blocks = entry.get("content") or []
+    if isinstance(blocks, dict):
+        blocks = [blocks]
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        value = block.get("value")
+        if not isinstance(value, str) or not value.strip():
+            continue
+        media_type = str(block.get("type") or "").lower()
+        try:
+            if "html" in media_type or "<" in value:
+                from lxml import html as lxml_html
+
+                node = lxml_html.fragment_fromstring(value, create_parent="div")
+                for unwanted in node.xpath(".//script|.//style|.//noscript"):
+                    unwanted.drop_tree()
+                text = " ".join(" ".join(node.itertext()).split())
+            else:
+                text = " ".join(value.split())
+        except (ValueError, TypeError):
+            text = " ".join(value.split())
+        if text:
+            return text[:max_chars]
+    return None
+
+
 def stable_entry_id(entry: dict[str, Any], feed_url: str) -> str:
     identity = entry.get("id") or entry.get("link") or (
         str(entry.get("title", "")) + str(entry.get("published", ""))
@@ -265,8 +297,10 @@ def collect_feed(feed: dict[str, Any], defaults: dict[str, Any]) -> list[dict[st
                 (final_url + "|" + str(identity)).encode("utf-8", "replace")
             ).hexdigest(),
             "collected_at": collected_at,
-            "content": None,
-            "content_fetched": False,
+            "article_body": _extract_feed_article_body(entry),
+            "body_source": "rss_content" if _extract_feed_article_body(entry) else None,
+            "body_status": "available" if _extract_feed_article_body(entry) else "pending_article_fetch",
+            "content_fetched": bool(_extract_feed_article_body(entry)),
         })
     return results
 
