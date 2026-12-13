@@ -552,9 +552,11 @@ jobs:
               root / "state/article_body_queue.jsonl",
               root / "state/robots_cache.json",
           ]
-          run_root = Path(os.environ["RUN_DIR"])
-          if run_root.exists():
-              candidates.extend(sorted(p for p in run_root.rglob("*") if p.is_file()))
+          run_dir_value = os.environ.get("RUN_DIR", "").strip()
+          if run_dir_value:
+              run_root = Path(run_dir_value)
+              if run_root.exists():
+                  candidates.extend(sorted(p for p in run_root.rglob("*") if p.is_file()))
 
           files = [p for p in candidates if p.is_file()]
           if not files:
