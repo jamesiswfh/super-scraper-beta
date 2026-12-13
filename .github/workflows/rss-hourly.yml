@@ -28,11 +28,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out public scraper
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          path: scraper
+      - name: Download public scraper source
+        run: |
+          set -euo pipefail
+          mkdir -p scraper
+          curl --fail --location --retry 3 --retry-delay 2 \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \
+            | tar -xz --strip-components=1 -C scraper
+          test -f scraper/requirements-lock.txt
 
       - name: Check private data export credential
         env:
