@@ -31,6 +31,7 @@ class DomainManagerTests(unittest.TestCase):
     def test_minimum_interval_wait_uses_ceiling_to_avoid_early_retry(self):
         url = "https://interval-rounding.example/feed"
         self.manager.reserve(url, now=1000)
+        self.manager.release(url)
         allowed, reason = self.manager.reserve(url, now=1059.1)
         self.assertFalse(allowed)
         self.assertIn("retry in 1 seconds", reason)
