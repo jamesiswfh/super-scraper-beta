@@ -196,7 +196,7 @@ class ScraperApiTests(unittest.TestCase):
         api_response = type("Response", (), {"json": lambda self: artifact_payload})()
         redirect = httpx.Response(302, headers={"location": "https://signed.example/archive"})
         download = AsyncMock(return_value=redirect)
-        parse_archive = AsyncMock(return_value={"summary": {"scraped_pages": 1}})
+        parse_archive = AsyncMock(return_value=buffer.getvalue())
         try:
             with patch.object(client, "request", AsyncMock(return_value=api_response)), patch.object(
                 client.client, "get", download
