@@ -357,11 +357,11 @@ jobs:
 
           # Keep pending items across hourly runs; never discard temporary deferrals.
           queue_file.write_text(
-              "".join(json.dumps(record, ensure_ascii=False) + "\\n" for record in queue.values()),
+              "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in queue.values()),
               encoding="utf-8",
           )
           robots_file.write_text(
-              json.dumps(robots_cache, ensure_ascii=False, indent=2, sort_keys=True) + "\\n",
+              json.dumps(robots_cache, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
               encoding="utf-8",
           )
 
@@ -379,6 +379,26 @@ jobs:
           with (run_dir / "new_entries.jsonl").open("w", encoding="utf-8") as handle:
               for item in safe_items:
                   handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+          with (run_dir / "article_bodies.jsonl").open("w", encoding="utf-8") as handle:
+              for item in article_bodies:
+                  body_record = {
+                      key: item.get(key) for key in (
+                          "entry_id", "feed_name", "title", "url", "canonical_url",
+                          "author", "published", "body_source", "body_fetched_at",
+                          "body_sha256", "article_body",
+                      )
+                  }
+                  handle.write(json.dumps(body_record, ensure_ascii=False) + "\n")
+          known_status_ids = {record.get("entry_id") for record in body_status_records}
+          for item in safe_items:
+              if item["entry_id"] not in known_status_ids:
+                  body_status_records.append({
+                      "entry_id": item["entry_id"], "url": item.get("url"),
+                      "status": item.get("body_status", "pending_article_fetch")
+                  })
+          with (run_dir / "article_body_status.jsonl").open("w", encoding="utf-8") as handle:
+              for record in body_status_records:
+                  handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
           counts = {
               state: sum(1 for item in outcomes if item["status"] == state)
@@ -403,6 +423,13 @@ jobs:
               "fetched_entries": len(items),
               "new_entries": len(safe_items),
               "deduplicated_entries": len(items) - len(safe_items),
+              "article_bodies_available": len(article_bodies),
+              "article_bodies_from_rss": body_from_rss,
+              "article_bodies_fetched_from_pages": body_from_pages,
+              "article_bodies_pending": sum(1 for item in safe_items if not item.get("article_body")),
+              "article_body_page_fetch_attempts": body_attempts,
+              "article_body_page_fetch_deferred": body_deferred,
+              "article_body_queue_remaining": len(queue),
           }
           (run_dir / "feed_status.json").write_text(
               json.dumps(outcomes, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -437,6 +464,7 @@ jobs:
                       "failed": c.get("failed", 0),
                       "fetched": record.get("fetched_entries", 0),
                       "new": record.get("new_entries", 0),
+                      "bodies": record.get("article_bodies_available", 0),
                       "path": summary_path.parent.relative_to(Path("private-data/research/rss")).as_posix(),
                   })
               except (OSError, ValueError, KeyError, TypeError):
@@ -444,15 +472,15 @@ jobs:
           rows.sort(key=lambda row: (row["date"], int(row["run_id"]), row["attempt"]), reverse=True)
           lines = [
               "# RSS/Atom collection history", "",
-              "Append-only run index. Each linked directory contains metadata-only entries, per-feed outcomes and a run summary.", "",
-              "| Date (UTC) | Run | Attempt | Feeds (ok/deferred/failed) | Fetched | New | Report |",
-              "|---|---:|---:|---:|---:|---:|---|",
+              "Append-only run index. Each linked directory contains collected entry records, available article bodies, body-fetch outcomes and a run summary.", "",
+              "| Date (UTC) | Run | Attempt | Feeds (ok/deferred/failed) | Fetched | New | Bodies | Report |",
+              "|---|---:|---:|---:|---:|---:|---:|---|",
           ]
           for row in rows:
               lines.append(
                   f'| {row["date"]} | {row["run_id"]} | {row["attempt"]} | '
                   f'{row["success"]}/{row["deferred"]}/{row["failed"]} | '
-                  f'{row["fetched"]} | {row["new"]} | [open]({row["path"]}/) |'
+                  f'{row["fetched"]} | {row["new"]} | {row["bodies"]} | [open]({row["path"]}/) |'
               )
           index_path = Path("private-data/research/rss/INDEX.md")
           index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -469,6 +497,11 @@ jobs:
               "feed_counts": counts,
               "fetched_entries": len(items),
               "new_entries": len(safe_items),
+              "article_bodies_available": len(article_bodies),
+              "article_bodies_from_rss": body_from_rss,
+              "article_bodies_fetched_from_pages": body_from_pages,
+              "article_bodies_pending": sum(1 for item in safe_items if not item.get("article_body")),
+              "article_body_queue_remaining": len(queue),
               "private_export": run_dir.as_posix(),
           }, ensure_ascii=False))
           PY
@@ -503,6 +536,8 @@ jobs:
               root / "research/rss/INDEX.md",
               root / "state/rss_rotation.json",
               root / "state/sssbot_rss_state.sqlite",
+              root / "state/article_body_queue.jsonl",
+              root / "state/robots_cache.json",
           ]
           run_root = root / "research/rss/runs"
           if run_root.exists():
