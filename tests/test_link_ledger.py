@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sssbot.link_ledger import (
-    append_events, blacklist_snapshot, canonicalise_url, queue_snapshot, report_events,
+    append_events, blacklist_snapshot, canonicalise_url, queue_snapshot, report_event_streams, report_events,
 )
 
 
@@ -73,6 +73,59 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(sum(e["event_type"] == "feed_entry_discovered" for e in events), 1)
         self.assertIn("deferred", [e.get("status") for e in events])
         self.assertTrue(all("html" not in e and "body" not in e for e in events))
+
+
+    def test_event_streams_partition_search_discovery_and_acquisition_with_provenance(self):
+        report = {
+            "created_at": "2026-12-13T12:00:00+00:00",
+            "sources": [{
+                "name": "Example",
+                "discovery": {
+                    "source_domain": "example.com",
+                    "query": "site:example.com crypto research",
+                    "search_count_requested": 20,
+                    "search_results": [
+                        {"result_position": 1, "url": "https://example.com/a",
+                         "title": "A", "decision": "accepted"},
+                        {"result_position": 2, "url": "https://other.test/b",
+                         "title": "B", "decision": "rejected", "reason": "off_domain"},
+                    ],
+                    "links": [{"url": "https://example.com/a", "title": "A",
+                               "discovered_by": "brave_search", "source_domain": "example.com"}],
+                    "feed_entries": [],
+                    "scraped_pages": ["https://example.com/a"],
+                    "errors": [{"url": "https://example.com/c", "error": "HTTP 429 rate limited"}],
+                },
+            }],
+        }
+        streams = report_event_streams(report, run_id="run-1", run_attempt=1)
+        self.assertEqual(len(streams["search_results"]), 2)
+        self.assertEqual(streams["search_results"][1]["decision"], "rejected")
+        self.assertEqual(len(streams["discovered_links"]), 1)
+        self.assertEqual(len(streams["acquisitions"]), 2)
+        accepted_id = streams["search_results"][0]["search_result_id"]
+        self.assertEqual(streams["acquisitions"][0]["related_search_result_id"], accepted_id)
+        self.assertIsNone(streams["acquisitions"][1].get("related_search_result_id"))
+
+    def test_dedicated_stream_ledgers_are_append_only_and_independent(self):
+        report = {
+            "created_at": "2026-12-13T12:00:00+00:00",
+            "sources": [{"name": "Example", "discovery": {
+                "search_results": [{"result_position": 1, "url": "https://example.com/a",
+                                    "decision": "rejected", "reason": "navigation_candidate"}],
+                "links": [], "feed_entries": [], "scraped_pages": [], "errors": [],
+            }}],
+        }
+        streams = report_event_streams(report, run_id="run-2")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            search_path = root / "search-results.jsonl"
+            acquisition_path = root / "acquisitions.jsonl"
+            self.assertEqual(append_events(search_path, streams["search_results"]), 1)
+            self.assertEqual(append_events(search_path, streams["search_results"]), 0)
+            self.assertEqual(append_events(acquisition_path, streams["acquisitions"]), 0)
+            records = [json.loads(line) for line in search_path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(records[0]["reason"], "navigation_candidate")
 
     def test_append_is_idempotent_and_queue_deduplicates_across_observations(self):
         report = {
