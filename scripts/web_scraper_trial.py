@@ -14,7 +14,7 @@ from urllib.robotparser import RobotFileParser
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
 from sssbot.html_scraper import HTMLScraper
 from sssbot.http_engine import HTTPStatusError, HTTPXTransport
-from sssbot.link_ledger import append_events, report_events
+from sssbot.link_ledger import append_events, report_event_streams, report_events
 from sssbot.source_discovery import BraveSourceSearch, SourceDiscovery, normalise_domain
 
 USER_AGENT = "SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"
@@ -96,7 +96,11 @@ def main() -> int:
     research_dir = private_root / "research/crypto/source-trials" / date_key / run_key
     raw_dir = private_root / "research/crypto/archive/raw" / f"{run_id}-attempt-{attempt}" / cfg["domain"]
     state_db = private_root / "state/crypto/sssbot_domains.sqlite"
-    ledger_path = private_root / "research/crypto/discovered-links.jsonl"
+    ledger_path = private_root / "research/crypto/discovered-links.jsonl"  # legacy aggregate; retained for queue compatibility
+    event_ledger_dir = private_root / "research/crypto/event-ledgers"
+    search_results_ledger = event_ledger_dir / "search-results.jsonl"
+    discovered_links_ledger = event_ledger_dir / "discovered-links.jsonl"
+    acquisitions_ledger = event_ledger_dir / "acquisition-events.jsonl"
     research_dir.mkdir(parents=True, exist_ok=True)
     state_db.parent.mkdir(parents=True, exist_ok=True)
 
@@ -213,9 +217,29 @@ def main() -> int:
     report_path = research_dir / "report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if report.get("sources"):
-        appended = append_events(ledger_path, report_events(report, run_id=run_id, run_attempt=attempt))
-        report["execution"]["link_ledger"] = {"path": ledger_path.as_posix(), "events_appended": appended,
-                                                "append_only": True}
+        all_events = report_events(report, run_id=run_id, run_attempt=attempt)
+        appended = append_events(ledger_path, all_events)
+        streams = report_event_streams(report, run_id=run_id, run_attempt=attempt)
+        stream_targets = {
+            "search_results": search_results_ledger,
+            "discovered_links": discovered_links_ledger,
+            "acquisitions": acquisitions_ledger,
+        }
+        stream_counts = {}
+        for stream_name, events in streams.items():
+            stream_counts[stream_name] = {
+                "path": stream_targets[stream_name].as_posix(),
+                "events_appended": append_events(stream_targets[stream_name], events),
+                "events_in_report": len(events),
+            }
+        report["execution"]["link_ledger"] = {
+            "path": ledger_path.as_posix(), "events_appended": appended,
+            "append_only": True, "compatibility_role": "legacy_aggregate_for_existing_queue_readers",
+        }
+        report["execution"]["event_ledgers"] = {
+            **stream_counts, "append_only": True,
+            "acquisition_search_result_links": True,
+        }
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     # Ensure SQLite WAL data is checkpointed before exporting the database file.
