@@ -13,7 +13,7 @@ The **HTTP Web Scraper Trial** workflow runs from this public repository and use
 4. Choose the result count, page-fetch limit, same-domain expansion depth and request delay.
 5. Start the workflow and inspect the Actions summary and artifact.
 
-The workflow runs the repository unit tests before making publisher requests. The scraper validates public HTTPS destinations, limits redirects to the selected publisher, checks `robots.txt`, applies the persisted per-domain request gate and does not retry around publisher restrictions. Only one Brave results page is requested per run. Exact-URL mode does not need a Brave key.
+The workflow runs the repository unit tests before making publisher requests. The scraper validates public HTTPS destinations, limits redirects to the selected publisher, checks `robots.txt`, applies the persisted per-domain request gate and does not retry around publisher restrictions. When the scraper's own minimum-interval gate temporarily defers a request, the trial runner waits for that interval and retries once; publisher `Retry-After`, hourly-budget, in-flight and access-restriction deferrals are never automatically retried. Only one Brave results page is requested per run. Exact-URL mode does not need a Brave key.
 
 ## Required Actions secrets
 

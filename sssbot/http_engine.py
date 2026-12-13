@@ -1,6 +1,6 @@
 """Safe, policy-governed HTTP transports for SSSBOT."""
 from __future__ import annotations
-import ipaddress, socket
+import ipaddress, re, socket
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -81,7 +81,16 @@ class _Controller:
             ok, reason = self.manager.reserve_redirect(url, overrides=self.domain_policy)
         else:
             ok, reason = self.manager.reserve(url, overrides=self.domain_policy)
-        if not ok: raise AcquisitionDeferred(f"{self.manager.domain_for(url)}: {reason}")
+        if not ok:
+            domain = self.manager.domain_for(url)
+            interval_wait = re.fullmatch(r"minimum request interval; retry in (\d+) seconds", reason)
+            if interval_wait:
+                raise AcquisitionDeferred(
+                    f"{domain}: {reason}", domain=domain,
+                    cooldown_seconds=int(interval_wait.group(1)),
+                    cooldown_source="minimum_request_interval",
+                )
+            raise AcquisitionDeferred(f"{domain}: {reason}", domain=domain)
     def finish(self, original, current, status, headers, body, method):
         if status == 304 and method == "GET":
             self.manager.complete(current,status,headers,overrides=self.domain_policy)

@@ -28,6 +28,14 @@ class DomainManagerTests(unittest.TestCase):
         self.assertIn("minimum request interval", reason)
         self.assertEqual(self.manager.reserve(url, now=1060), (True, "permitted"))
 
+    def test_minimum_interval_wait_uses_ceiling_to_avoid_early_retry(self):
+        url = "https://interval-rounding.example/feed"
+        self.manager.reserve(url, now=1000)
+        self.manager.release(url)
+        allowed, reason = self.manager.reserve(url, now=1059.1)
+        self.assertFalse(allowed)
+        self.assertIn("retry in 1 seconds", reason)
+
     def test_redirect_reservation_skips_default_interval_but_keeps_hourly_budget(self):
         url = "https://redirect.example/path"
         self.assertEqual(self.manager.reserve(url, now=1000), (True, "permitted"))

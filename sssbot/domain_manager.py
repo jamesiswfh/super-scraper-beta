@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import email.utils
+import math
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -165,7 +166,7 @@ class DomainManager:
                 return False, "another request is already in flight"
             last = row["last_request_at"]
             if last is not None and current - float(last) < interval:
-                wait = max(1, int(interval - (current - float(last))))
+                wait = max(1, math.ceil(interval - (current - float(last))))
                 return False, f"minimum request interval; retry in {wait} seconds"
             count = db.execute(
                 "SELECT COUNT(*) FROM sssbot_domain_events WHERE domain=? AND event_type='request_started' AND occurred_at>?",
