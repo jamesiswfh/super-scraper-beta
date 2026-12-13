@@ -289,6 +289,10 @@ class SourceDiscovery:
                  blacklisted_urls: set[str] | None = None,
                  use_brave: bool = True) -> SourceDiscoveryReport:
         domain = normalise_domain(source_domain)
+        # Enforce the selected publisher allowlist before each redirect hop.
+        controller = getattr(self.transport, "c", None)
+        if controller is not None:
+            controller.allowed_redirect_hosts = (domain,)
         if scrape_limit < 0 or max_depth < 0:
             raise ValueError("scrape_limit and max_depth must be non-negative")
         query = SourceSearchQuery(domain, keywords, search_count)

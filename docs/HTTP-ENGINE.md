@@ -22,7 +22,7 @@ All transports share the SSSBOT `DomainManager`, URL checks, redirect validation
 - ETag and Last-Modified validators are used for cached GET responses; 304 reuses the stored body.
 - No automatic retries are performed by the transport. The Domain Manager controls cooldown/backoff.
 
-DNS is checked before each request but not pinned to the socket connection, so DNS rebinding remains a residual risk. Use restrictive outbound network controls. Robots.txt and publisher terms still require separate review; public accessibility is not permission.
+DNS is checked before each request but is not pinned to the socket connection. DNS rebinding therefore remains a residual risk in this release. Do not expose this transport through a public API or run it against untrusted URL input until the deployment enforces destination-IP restrictions at connection time (for example, through a controlled egress proxy/firewall that blocks loopback, private, link-local, multicast and reserved ranges). Application-level DNS validation alone is not an adequate SSRF boundary. Robots.txt and publisher terms still require separate review; public accessibility is not permission.
 
 ## Install
 

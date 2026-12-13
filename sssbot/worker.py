@@ -119,7 +119,9 @@ def run_worker(db: str, handler: Callable[[dict[str, Any]], Any], *, worker_id: 
             base_delay_seconds=base_delay_seconds,
         )
         if once:
-            return 0
+            # One-shot jobs must fail if any claimed item was not processed.
+            return 1 if (stats["retry"] or stats["dead_letter"] or
+                         stats["processed"] != stats["claimed"]) else 0
         recovered = recover_expired(db, lease_seconds=lease_seconds, max_attempts=max_attempts)
         if recovered:
             log.warning("Recovered %d expired processing leases", recovered)

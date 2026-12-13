@@ -85,7 +85,13 @@ from sssbot.source_discovery import BraveSourceSearch, SourceDiscovery
 
 manager = DomainManager(".sssbot/domains.sqlite")
 with RequestsTransport(manager) as transport:
-    discovery = SourceDiscovery(BraveSourceSearch(), transport, HTMLScraper())
+    import os
+
+    discovery = SourceDiscovery(
+        BraveSourceSearch(os.environ["BRAVE_SEARCH_API_KEY"]),
+        transport,
+        HTMLScraper(),
+    )
     report = discovery.discover(
         "coindesk.com",
         keywords=None,       # optional
@@ -96,8 +102,10 @@ with RequestsTransport(manager) as transport:
     print(report.to_dict())
 ```
 
-Set `BRAVE_SEARCH_API_KEY` in the environment. Brave Search API requests are
-not made by tests. HTTP 401 and 403 responses are surfaced; HTTP 429 responses honour the
+Supply `BRAVE_SEARCH_API_KEY` explicitly to `BraveSourceSearch`; the example
+reads it from the environment and passes it to the constructor. The adapter
+does not read ambient environment variables itself. Brave Search API requests
+are not made by tests. HTTP 401 and 403 responses are surfaced; HTTP 429 responses honour the
 publisher's `Retry-After` header (delta-seconds or HTTP date) or the configured
 domain backoff when the header is absent or invalid. A 429 is recorded as a
 deferred acquisition with structured cooldown diagnostics in the discovery

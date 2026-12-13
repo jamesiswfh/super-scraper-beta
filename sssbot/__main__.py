@@ -62,9 +62,11 @@ def main() -> int:
     qack = sub.add_parser("queue-ack", help="Acknowledge successful BOT ingestion")
     qack.add_argument("--db", default=".sssbot_observation_queue.sqlite")
     qack.add_argument("--observation-id", required=True)
+    qack.add_argument("--claim-token", required=True, help="Fencing token returned by queue-claim")
     qfail = sub.add_parser("queue-fail", help="Release failed processing for retry")
     qfail.add_argument("--db", default=".sssbot_observation_queue.sqlite")
     qfail.add_argument("--observation-id", required=True)
+    qfail.add_argument("--claim-token", required=True, help="Fencing token returned by queue-claim")
     qfail.add_argument("--error", required=True)
     qfail.add_argument("--max-attempts", type=int, default=5)
     qfail.add_argument("--base-delay-seconds", type=int, default=30)
@@ -117,11 +119,11 @@ def main() -> int:
         print(json.dumps(claim(args.db, worker_id=args.worker, limit=args.limit), ensure_ascii=False))
         return 0
     if args.command == "queue-ack":
-        ok = acknowledge(args.db, args.observation_id)
+        ok = acknowledge(args.db, args.observation_id, args.claim_token)
         print(json.dumps({"acknowledged": ok, "observation_id": args.observation_id}))
         return 0 if ok else 1
     if args.command == "queue-fail":
-        status = fail(args.db, args.observation_id, args.error, max_attempts=args.max_attempts, base_delay_seconds=args.base_delay_seconds)
+        status = fail(args.db, args.observation_id, args.claim_token, args.error, max_attempts=args.max_attempts, base_delay_seconds=args.base_delay_seconds)
         print(json.dumps({"status": status, "observation_id": args.observation_id}))
         return 0 if status in ("pending", "dead_letter") else 1
     if args.command == "queue-recover":
