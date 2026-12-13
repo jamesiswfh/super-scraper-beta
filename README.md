@@ -72,7 +72,7 @@ To enable the workflow, create a fine-grained GitHub personal access token restr
 
 The token is only used to check out and write to the private data repository. Never put it in a workflow file or repository contents. The workflow runs hourly and can also be started manually with a batch size of 5 or 10 publisher domains.
 
-The collector only uses catalogue entries previously marked `validated`; deferred and failed sources remain excluded. It stores entry metadata and canonical URLs, not article bodies, raw HTML, publisher summaries or feed payloads. Results and persistent state are committed to the private repository under `research/rss/` and `state/`.
+The collector only uses catalogue entries previously marked `validated`; deferred and failed sources remain excluded. It retains full text supplied in RSS/Atom content fields and extracts article-page text for queued entries only when the publisher's `robots.txt` permits the SSSBOT user agent. Article-page requests are delayed across runs to respect the configured per-domain request interval, with a persistent queue for remaining articles. Extracted text, entry metadata, body provenance and fetch status are committed to the private repository under `research/rss/` and `state/`; raw HTML is not retained. Publisher terms and access restrictions still apply.
 
 ## Data and privacy
 
