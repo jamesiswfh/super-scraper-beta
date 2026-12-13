@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import base64
 import hmac
 import json
+import io
+import zipfile
 import os
 import uuid
-from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import quote
@@ -36,7 +36,7 @@ class SettingsError(RuntimeError):
 
 @lru_cache
 def settings() -> dict[str, str]:
-    required = ("SCRAPER_API_KEY", "GITHUB_TOKEN", "DATA_REPO_TOKEN")
+    required = ("SCRAPER_API_KEY", "GITHUB_TOKEN")
     values = {name: os.getenv(name, "").strip() for name in required}
     missing = [name for name, value in values.items() if not value]
     if missing:
@@ -121,26 +121,47 @@ class GitHubClient:
         response = await self.request("GET", f"/repos/{owner}/{repo}/actions/runs/{run_id}")
         return response.json()
 
-    async def data_file(self, owner: str, repo: str, path: str, token: str) -> dict:
-        response = await self.client.get(
-            f"{self.api_url}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
+    async def artifact_report(self, owner: str, repo: str, run: dict) -> dict:
+        run_id = int(run["id"])
+        attempt = int(run.get("run_attempt") or 1)
+        artifact_name = f"http-web-scraper-trial-{run_id}-attempt-{attempt}"
+        response = await self.request(
+            "GET",
+            f"/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts",
+            params={"per_page": 100},
         )
-        if response.status_code == 404:
-            raise HTTPException(status_code=404, detail="Archived report is not available yet")
-        if response.status_code >= 400:
-            raise HTTPException(status_code=502, detail=f"Private data repository request failed ({response.status_code})")
-        payload = response.json()
-        if payload.get("encoding") != "base64" or "content" not in payload:
-            raise HTTPException(status_code=502, detail="Unexpected report file response")
-        try:
-            return json.loads(base64.b64decode(payload["content"]).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=502, detail="Archived report could not be decoded") from exc
+        artifacts = response.json().get("artifacts", [])
+        artifact = next((item for item in artifacts if item.get("name") == artifact_name), None)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="Workflow result artifact is not available")
+        if artifact.get("expired"):
+            raise HTTPException(status_code=410, detail="Workflow result artifact has expired")
+        download_url = artifact.get("archive_download_url")
+        if not download_url:
+            raise HTTPException(status_code=502, detail="GitHub did not provide an artifact download URL")
+
+        # Keep the GitHub token off the temporary signed download URL.
+        download_response = await self.client.get(download_url, follow_redirects=False)
+        if download_response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Workflow result artifact is not available")
+        if download_response.status_code == 410:
+            raise HTTPException(status_code=410, detail="Workflow result artifact has expired")
+        if download_response.status_code not in (301, 302, 303, 307, 308):
+            raise HTTPException(status_code=502, detail="GitHub artifact download did not redirect as expected")
+        signed_url = download_response.headers.get("location")
+        if not signed_url:
+            raise HTTPException(status_code=502, detail="GitHub artifact download redirect is missing its location")
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(90.0, connect=10.0),
+            follow_redirects=True,
+        ) as downloader:
+            archive_response = await downloader.get(signed_url)
+        if archive_response.status_code >= 400:
+            raise HTTPException(status_code=502, detail="Could not download workflow result artifact")
+        archive = archive_response.content
+        if len(archive) > 100 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Workflow result artifact exceeds the API download limit")
+        return decode_artifact_report(archive)
 
 
 async def github_client():
@@ -185,10 +206,27 @@ def public_run(run: dict) -> dict:
     }
 
 
-def report_path(run: dict) -> str:
-    created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
-    attempt = int(run.get("run_attempt") or 1)
-    return f"source-trials/{created:%Y-%m-%d}/run-{run['id']}-attempt-{attempt}/report.json"
+def decode_artifact_report(archive: bytes) -> dict:
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+            reports = [
+                item for item in bundle.infolist()
+                if not item.is_dir() and item.filename.rsplit("/", 1)[-1] == "report.json"
+            ]
+            if len(reports) != 1:
+                raise HTTPException(status_code=502, detail="Artifact must contain exactly one report.json")
+            report_info = reports[0]
+            if report_info.file_size > 25 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="Scraper report exceeds the API response limit")
+            raw = bundle.read(report_info)
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Report root must be a JSON object")
+        return payload
+    except HTTPException:
+        raise
+    except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Workflow artifact report could not be decoded") from exc
 
 
 @app.get("/v1/health")
@@ -259,12 +297,7 @@ async def get_job(job_id: uuid.UUID, gh: GitHubClient = Depends(github_client)) 
 
 
 async def load_report(run: dict, gh: GitHubClient, cfg: dict[str, str]) -> dict:
-    return await gh.data_file(
-        cfg["GITHUB_OWNER"],
-        cfg["DATA_REPO"],
-        report_path(run),
-        cfg["DATA_REPO_TOKEN"],
-    )
+    return await gh.artifact_report(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], run)
 
 
 @app.get("/v1/jobs/{job_id}/results", dependencies=[Depends(require_api_key)])
