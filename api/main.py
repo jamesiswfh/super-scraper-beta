@@ -1,0 +1,308 @@
+"""Authenticated REST facade for dispatching the main SSSBOT GitHub Actions workflow."""
+
+from __future__ import annotations
+
+import base64
+import hmac
+import json
+import os
+import uuid
+from datetime import datetime, timezone
+from functools import lru_cache
+from typing import Literal
+from urllib.parse import quote
+
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+GITHUB_API = "https://api.github.com"
+SCRAPER_OWNER = "jamesiswfh"
+SCRAPER_REPO = "super-scraper-beta"
+DATA_REPO = "scraper-data-beta"
+WORKFLOW_FILE = "web-scraper-trial.yml"
+WORKFLOW_RUN_NAME = "HTTP Web Scraper Trial / "
+
+app = FastAPI(
+    title="SSSBOT Scraper API",
+    version="0.1.0",
+    description="Authenticated REST API for dispatching the main SSSBOT scraper workflow.",
+)
+
+
+class SettingsError(RuntimeError):
+    pass
+
+
+@lru_cache
+def settings() -> dict[str, str]:
+    required = (
+        "SCRAPER_API_KEY",
+        "GITHUB_TOKEN",
+        "DATA_REPO_TOKEN",
+    )
+    values = {name: os.getenv(name, "").strip() for name in required}
+    missing = [name for name, value in values.items() if not value]
+    if missing:
+        raise SettingsError("Missing server configuration: " + ", ".join(missing))
+    values["GITHUB_API_URL"] = os.getenv("GITHUB_API_URL", GITHUB_API).rstrip("/")
+    values["GITHUB_OWNER"] = os.getenv("GITHUB_OWNER", SCRAPER_OWNER)
+    values["GITHUB_REPO"] = os.getenv("GITHUB_REPO", SCRAPER_REPO)
+    values["GITHUB_WORKFLOW"] = os.getenv("GITHUB_WORKFLOW", WORKFLOW_FILE)
+    values["GITHUB_REF"] = os.getenv("GITHUB_REF", "main")
+    values["DATA_REPO"] = os.getenv("DATA_REPO", DATA_REPO)
+    return values
+
+
+async def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    try:
+        expected = settings()["SCRAPER_API_KEY"]
+    except SettingsError as exc:
+        raise HTTPException(status_code=503, detail="API authentication is not configured") from exc
+    if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+class ScrapeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_url: str = Field(min_length=1, max_length=2048)
+    discovery_mode: Literal["exact_url", "domain_search", "both"] = "exact_url"
+    keywords: str | None = Field(default=None, max_length=500)
+    brave_result_count: Literal[1, 5, 10, 20] = 5
+    scrape_limit: Literal[1, 2, 3] = 1
+    max_depth: Literal[0, 1] = 0
+    request_delay_seconds: Literal[5, 10, 15, 30] = 10
+
+
+class GitHubClient:
+    def __init__(self, token: str, api_url: str = GITHUB_API):
+        self.api_url = api_url
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+
+    async def close(self) -> None:
+        await self.client.aclose()
+
+    async def request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        response = await self.client.request(method, f"{self.api_url}{path}", **kwargs)
+        if response.status_code >= 400:
+            # Do not return upstream response bodies, which may contain internal details.
+            raise HTTPException(
+                status_code=502,
+                detail=f"GitHub API request failed ({response.status_code})",
+            )
+        return response
+
+    async def dispatch(self, owner: str, repo: str, workflow: str, ref: str, inputs: dict) -> None:
+        path = f"/repos/{owner}/{repo}/actions/workflows/{quote(workflow, safe='')}/dispatches"
+        response = await self.request("POST", path, json={"ref": ref, "inputs": inputs})
+        if response.status_code != 204:
+            raise HTTPException(status_code=502, detail="GitHub did not accept the workflow dispatch")
+
+    async def workflow_runs(self, owner: str, repo: str, workflow: str, per_page: int = 30) -> list[dict]:
+        path = f"/repos/{owner}/{repo}/actions/workflows/{quote(workflow, safe='')}/runs"
+        response = await self.request(
+            "GET",
+            path,
+            params={"branch": "main", "event": "workflow_dispatch", "per_page": per_page},
+        )
+        return response.json().get("workflow_runs", [])
+
+    async def workflow_run(self, owner: str, repo: str, run_id: int) -> dict:
+        response = await self.request("GET", f"/repos/{owner}/{repo}/actions/runs/{run_id}")
+        return response.json()
+
+    async def data_file(self, owner: str, repo: str, path: str, token: str) -> dict:
+        # Private data repository uses a separate, read-only token.
+        response = await self.client.get(
+            f"{self.api_url}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        if response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Archived report is not available yet")
+        if response.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Private data repository request failed ({response.status_code})")
+        payload = response.json()
+        if payload.get("encoding") != "base64" or "content" not in payload:
+            raise HTTPException(status_code=502, detail="Unexpected report file response")
+        try:
+            return json.loads(base64.b64decode(payload["content"]).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=502, detail="Archived report could not be decoded") from exc
+
+
+async def github_client() -> GitHubClient:
+    try:
+        cfg = settings()
+    except SettingsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    client = GitHubClient(cfg["GITHUB_TOKEN"], cfg["GITHUB_API_URL"])
+    try:
+        yield client
+    finally:
+        await client.close()
+
+
+def config() -> dict[str, str]:
+    try:
+        return settings()
+    except SettingsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def find_api_run(runs: list[dict], request_id: str) -> dict | None:
+    expected_title = WORKFLOW_RUN_NAME + request_id
+    for run in runs:
+        if run.get("display_title") == expected_title:
+            return run
+    return None
+
+
+def public_run(run: dict) -> dict:
+    return {
+        "run_id": run.get("id"),
+        "run_number": run.get("run_number"),
+        "run_attempt": run.get("run_attempt"),
+        "status": run.get("status"),
+        "conclusion": run.get("conclusion"),
+        "created_at": run.get("created_at"),
+        "updated_at": run.get("updated_at"),
+        "html_url": run.get("html_url"),
+        "head_branch": run.get("head_branch"),
+        "display_title": run.get("display_title"),
+    }
+
+
+def report_path(run: dict) -> str:
+    created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
+    attempt = int(run.get("run_attempt") or 1)
+    return f"source-trials/{created:%Y-%m-%d}/run-{run['id']}-attempt-{attempt}/report.json"
+
+
+@app.get("/v1/health")
+async def health() -> dict:
+    return {"status": "ok", "service": "sssbot-scraper-api"}
+
+
+@app.get("/v1/capabilities", dependencies=[Depends(require_api_key)])
+async def capabilities() -> dict:
+    return {
+        "workflow": WORKFLOW_FILE,
+        "workflow_ref": "main",
+        "discovery_modes": ["exact_url", "domain_search", "both"],
+        "brave_result_counts": [1, 5, 10, 20],
+        "scrape_limits": [1, 2, 3],
+        "max_depths": [0, 1],
+        "request_delays_seconds": [5, 10, 15, 30],
+        "live_trading": False,
+    }
+
+
+@app.post("/v1/scrape", status_code=202, dependencies=[Depends(require_api_key)])
+async def submit_scrape(
+    payload: ScrapeRequest,
+    gh: GitHubClient = Depends(github_client),
+) -> dict:
+    cfg = config()
+    request_id = str(uuid.uuid4())
+    inputs = {
+        "source_url": payload.source_url.strip(),
+        "discovery_mode": payload.discovery_mode,
+        "keywords": payload.keywords or "",
+        "brave_result_count": str(payload.brave_result_count),
+        "scrape_limit": str(payload.scrape_limit),
+        "max_depth": str(payload.max_depth),
+        "request_delay_seconds": str(payload.request_delay_seconds),
+        "api_request_id": request_id,
+    }
+    await gh.dispatch(
+        cfg["GITHUB_OWNER"],
+        cfg["GITHUB_REPO"],
+        cfg["GITHUB_WORKFLOW"],
+        "main",
+        inputs,
+    )
+    return {
+        "job_id": request_id,
+        "status": "queued",
+        "workflow": cfg["GITHUB_WORKFLOW"],
+        "workflow_ref": "main",
+        "status_url": f"/v1/jobs/{request_id}",
+    }
+
+
+@app.get("/v1/jobs", dependencies=[Depends(require_api_key)])
+async def list_jobs(
+    limit: int = Query(default=20, ge=1, le=100),
+    gh: GitHubClient = Depends(github_client),
+) -> dict:
+    cfg = config()
+    runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], limit)
+    api_runs = [run for run in runs if str(run.get("display_title", "")).startswith(WORKFLOW_RUN_NAME)]
+    return {"jobs": [public_run(run) for run in api_runs[:limit]], "count": len(api_runs[:limit])}
+
+
+@app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_api_key)])
+async def get_job(
+    job_id: uuid.UUID,
+    gh: GitHubClient = Depends(github_client),
+) -> dict:
+    cfg = config()
+    runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], 100)
+    run = find_api_run(runs, str(job_id))
+    if run is None:
+        return {"job_id": str(job_id), "status": "queued", "run": None}
+    return {"job_id": str(job_id), "status": run.get("status"), "run": public_run(run)}
+
+
+async def load_report(run: dict, gh: GitHubClient, cfg: dict[str, str]) -> dict:
+    return await gh.data_file(
+        cfg["GITHUB_OWNER"],
+        cfg["DATA_REPO"],
+        report_path(run),
+        cfg["DATA_REPO_TOKEN"],
+    )
+
+
+@app.get("/v1/jobs/{job_id}/results", dependencies=[Depends(require_api_key)])
+async def get_job_results(
+    job_id: uuid.UUID,
+    gh: GitHubClient = Depends(github_client),
+) -> dict:
+    cfg = config()
+    runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], 100)
+    run = find_api_run(runs, str(job_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail="Job has not appeared in GitHub Actions yet")
+    if run.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Scraper job has not completed")
+    report = await load_report(run, gh, cfg)
+    return {"job_id": str(job_id), "run": public_run(run), "report": report}
+
+
+@app.get("/v1/documents/{document_id}", dependencies=[Depends(require_api_key)])
+async def get_document(
+    document_id: str,
+    run_id: int = Query(ge=1),
+    gh: GitHubClient = Depends(github_client),
+) -> dict:
+    cfg = config()
+    run = await gh.workflow_run(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], run_id)
+    if run.get("path", "").endswith(WORKFLOW_FILE) is False:
+        raise HTTPException(status_code=404, detail="Run is not the scraper workflow")
+    report = await load_report(run, gh, cfg)
+    for document in report.get("sources", {}).get("documents", []):
+        if document.get("document_id") == document_id:
+            return document
+    raise HTTPException(status_code=404, detail="Document not found in this run's report")
