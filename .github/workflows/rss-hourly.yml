@@ -7,7 +7,6 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/rss-hourly.yml"
-      - "config/rss_catalogue.json"
   workflow_dispatch:
     inputs:
       feed_limit:
@@ -92,7 +91,7 @@ jobs:
           if limit not in (5, 10):
               raise SystemExit("FEED_LIMIT must be 5 or 10")
 
-          catalogue_path = Path("scraper/config/rss_catalogue.json")
+          catalogue_path = Path("private-data/catalogue/rss_catalogue.json")
           catalogue = json.loads(catalogue_path.read_text(encoding="utf-8"))
           defaults = dict(catalogue.get("defaults", {}))
           defaults["max_entries_per_feed"] = min(int(defaults.get("max_entries_per_feed", 50)), 20)
