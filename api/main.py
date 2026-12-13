@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hmac
-import json
 import io
-import zipfile
+import json
 import os
+import uuid
+import zipfile
 import uuid
 from functools import lru_cache
 from typing import Literal
@@ -19,7 +20,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 GITHUB_API = "https://api.github.com"
 SCRAPER_OWNER = "jamesiswfh"
 SCRAPER_REPO = "super-scraper-beta"
-DATA_REPO = "scraper-data-beta"
 WORKFLOW_FILE = "web-scraper-trial.yml"
 WORKFLOW_RUN_NAME = "HTTP Web Scraper Trial / "
 
@@ -45,7 +45,6 @@ def settings() -> dict[str, str]:
     values["GITHUB_OWNER"] = os.getenv("GITHUB_OWNER", SCRAPER_OWNER)
     values["GITHUB_REPO"] = os.getenv("GITHUB_REPO", SCRAPER_REPO)
     values["GITHUB_WORKFLOW"] = os.getenv("GITHUB_WORKFLOW", WORKFLOW_FILE)
-    values["DATA_REPO"] = os.getenv("DATA_REPO", DATA_REPO)
     return values
 
 
