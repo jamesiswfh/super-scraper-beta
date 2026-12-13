@@ -90,7 +90,20 @@ class _Controller:
                     cooldown_seconds=int(interval_wait.group(1)),
                     cooldown_source="minimum_request_interval",
                 )
-            raise AcquisitionDeferred(f"{domain}: {reason}", domain=domain)
+            if reason == "hourly request budget exhausted":
+                reason_code = "hourly_request_budget"
+            elif reason.startswith("cooldown active"):
+                reason_code = "domain_cooldown"
+            elif reason == "another request is already in flight":
+                reason_code = "request_in_flight"
+            elif reason.startswith("domain status is "):
+                reason_code = "domain_status"
+            else:
+                reason_code = "request_policy"
+            raise AcquisitionDeferred(
+                f"{domain}: {reason}", domain=domain,
+                cooldown_source=reason_code, deferral_reason=reason,
+            )
     def finish(self, original, current, status, headers, body, method):
         if status == 304 and method == "GET":
             self.manager.complete(current,status,headers,overrides=self.domain_policy)
