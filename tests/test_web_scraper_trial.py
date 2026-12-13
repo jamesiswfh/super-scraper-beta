@@ -59,6 +59,18 @@ class WebScraperTrialValidationTests(unittest.TestCase):
         self.assertEqual(result["domain"], "example.com")
         self.assertEqual(result["source_url"], "https://example.com/article")
 
+    def test_adds_https_when_scheme_is_omitted(self):
+        result = self.valid(source_url="  blog.kraken.com/crypto-education/article  ")
+        self.assertEqual(result["domain"], "blog.kraken.com")
+        self.assertEqual(
+            result["source_url"],
+            "https://blog.kraken.com/crypto-education/article",
+        )
+
+    def test_adds_https_to_bare_hostname(self):
+        result = self.valid(source_url="kraken.com")
+        self.assertEqual(result["source_url"], "https://kraken.com")
+
     def test_rejects_non_https(self):
         with self.assertRaises(ValueError):
             self.valid(source_url="http://example.com/article")

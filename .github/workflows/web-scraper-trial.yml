@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_url:
-        description: "HTTPS page URL to test; its hostname is the publisher boundary"
+        description: "Hostname or page URL to test (HTTPS added if omitted); hostname is the publisher boundary"
         required: true
         type: string
       discovery_mode:

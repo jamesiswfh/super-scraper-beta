@@ -5,7 +5,7 @@ The **HTTP Web Scraper Trial** workflow runs from this public repository and use
 ## Start a trial
 
 1. Open **Actions → HTTP Web Scraper Trial → Run workflow** in `jamesiswfh/super-scraper-beta`.
-2. Enter an HTTPS article/page URL. Its hostname becomes the publisher boundary.
+2. Enter a hostname or page URL, with or without `https://` (for example, `blog.kraken.com` or `blog.kraken.com/crypto-education/article`). HTTPS is added automatically when omitted. Its hostname becomes the publisher boundary.
 3. Choose:
    - `exact_url`: fetch the supplied URL only as the seed.
    - `domain_search`: search Brave within the supplied URL's publisher domain.
