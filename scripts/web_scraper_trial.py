@@ -135,19 +135,46 @@ def main() -> int:
                     response = governed_transport.get(robots_url)
                     parser.parse(response.text.splitlines())
                     robots_cache[robots_url] = {"parser": parser, "status": response.status_code}
+                except AcquisitionDeferred as exc:
+                    # A governance deferral means robots.txt was not retrieved.
+                    # Preserve that distinction; never turn it into a policy denial.
+                    robots_audit.append({
+                        "url": url, "robots_url": robots_url, "status": None,
+                        "allowed": None, "outcome": "deferred",
+                        "error": f"{type(exc).__name__}: {exc}",
+                        "deferral": {
+                            "domain": exc.domain,
+                            "cooldown_seconds": exc.cooldown_seconds,
+                            "cooldown_source": exc.cooldown_source,
+                            "publisher_retry_after_seconds": exc.publisher_retry_after_seconds,
+                            "retry_after_header_present": exc.retry_after_header_present,
+                        },
+                    })
+                    raise
                 except HTTPStatusError as exc:
                     if exc.status_code == 404:
                         parser.parse([])
                         robots_cache[robots_url] = {"parser": parser, "status": 404}
                     else:
-                        robots_cache[robots_url] = {"parser": None, "status": exc.status_code}
+                        robots_audit.append({
+                            "url": url, "robots_url": robots_url,
+                            "status": exc.status_code, "allowed": None,
+                            "outcome": "check_failed",
+                            "error": f"{type(exc).__name__}: {exc}",
+                        })
+                        raise
                 except Exception as exc:
-                    robots_cache[robots_url] = {"parser": None, "error": f"{type(exc).__name__}: {exc}"}
+                    robots_audit.append({
+                        "url": url, "robots_url": robots_url, "status": None,
+                        "allowed": None, "outcome": "check_failed",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+                    raise
             cached = robots_cache[robots_url]
-            allowed = bool(cached.get("parser") and cached["parser"].can_fetch(USER_AGENT, url))
+            allowed = bool(cached["parser"].can_fetch(USER_AGENT, url))
             robots_audit.append({"url": url, "robots_url": robots_url,
                                  "status": cached.get("status"), "allowed": allowed,
-                                 "error": cached.get("error")})
+                                 "outcome": "allowed" if allowed else "denied"})
             return allowed
 
         search = (BraveSourceSearch(os.environ["BRAVE_SEARCH_API_KEY"])

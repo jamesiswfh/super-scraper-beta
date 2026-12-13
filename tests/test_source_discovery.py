@@ -259,6 +259,23 @@ class DiscoveryTests(unittest.TestCase):
         self.transport.get.assert_not_called()
         self.assertEqual(report.errors[0]["error"], "robots_policy_denied")
 
+    def test_robots_check_deferral_is_not_misreported_as_policy_denial(self):
+        deferred = AcquisitionDeferred(
+            "example.com: hourly request budget exhausted",
+            domain="example.com",
+        )
+        allowed = Mock(side_effect=deferred)
+        report = SourceDiscovery(self.search, self.transport, self.scraper,
+                                 url_allowed=allowed).discover(
+            "example.com", seed_urls=["https://example.com/manual"],
+            use_brave=False, scrape_limit=1, max_depth=0)
+        allowed.assert_called_once_with("https://example.com/manual")
+        self.transport.get.assert_not_called()
+        self.assertNotEqual(report.errors[0]["error"], "robots_policy_denied")
+        self.assertIn("AcquisitionDeferred", report.errors[0]["error"])
+        self.assertEqual(report.errors[0]["deferral"]["domain"], "example.com")
+        self.assertIsNone(report.errors[0]["deferral"]["cooldown_seconds"])
+
 
 if __name__ == "__main__":
     unittest.main()
