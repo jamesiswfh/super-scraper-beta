@@ -28,11 +28,10 @@ Set these environment variables in Render (never commit their values):
 | Variable | Purpose |
 |---|---|
 | `SCRAPER_API_KEY` | High-entropy secret shared with authorised API clients |
-| `GITHUB_TOKEN` | Fine-grained token for `super-scraper-beta`; Actions read/write permission to dispatch and read workflow runs |
+| `GITHUB_TOKEN` | Fine-grained token for `super-scraper-beta`; Actions read/write permission to dispatch, read workflow runs and download artifacts |
 | `GITHUB_OWNER` | `jamesiswfh` |
 | `GITHUB_REPO` | `super-scraper-beta` |
 | `GITHUB_WORKFLOW` | `web-scraper-trial.yml` |
-| `DATA_REPO` | `scraper-data-beta` |
 
 Generate `SCRAPER_API_KEY` outside the repository, for example with `openssl rand -hex 32`. Put it in Render's environment settings and in the authorised client's secret store. Do not put it in a URL, source file, GitHub workflow input or log.
 
@@ -108,6 +107,6 @@ Interactive OpenAPI docs are available at `/docs` when running locally or on the
 
 - The API has no local job database; job-to-run correlation is carried by the workflow run name and can survive API restarts.
 - `GET /v1/jobs` lists recent workflow-dispatch runs whose display title uses the API prefix.
-- Results are read from the existing private report export path. A report may not be available until the workflow export step has completed.
+- Results are downloaded from the matching Actions artifact. Artifacts expire after 14 days; `scraper-data-beta` remains the permanent archive.
 - The API does not bypass robots rules, publisher cooldowns, request limits or other scraper governance.
-- The API's `GITHUB_TOKEN` and `DATA_REPO_TOKEN` are never sent to clients.
+- The API's `GITHUB_TOKEN` is never sent to clients.
