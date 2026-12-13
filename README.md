@@ -76,7 +76,7 @@ The collector only uses catalogue entries previously marked `validated`; deferre
 
 ## Manual HTTP web-scraper trials
 
-The **HTTP Web Scraper Trial** GitHub Actions workflow lets you test the migrated HTTP engine, HTML scraper and publisher-domain discovery from this public repository. It accepts a specific HTTPS URL and supports exact-URL, Brave domain-search or combined runs. The workflow runs unit tests first, applies publisher robots and request limits, and exports each report, raw capture (when produced), append-only discovery history and request-governance state to the private `scraper-data-beta` repository.
+The **HTTP Web Scraper Trial** GitHub Actions workflow lets you test the migrated HTTP engine, HTML scraper and publisher-domain discovery from this public repository. It accepts a specific HTTPS URL and supports exact-URL, Brave domain-search or combined runs. The workflow runs unit tests first, applies publisher robots and request limits, and exports each report, raw capture (when produced), append-only discovery, search-result and acquisition-event ledgers plus request-governance state to the private `scraper-data-beta` repository.
 
 Configure `BOT_DATA_REPO_TOKEN` as a fine-grained Actions secret restricted to the private data repository with Contents read/write permission. Configure `BRAVE_SEARCH_API_KEY` only if you intend to use Brave search modes. See [Manual HTTP web-scraper trial](docs/WEB-SCRAPER-TRIAL.md) for the inputs and export layout.
 
