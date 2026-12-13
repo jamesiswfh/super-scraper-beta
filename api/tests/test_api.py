@@ -180,6 +180,88 @@ class ScraperApiTests(unittest.TestCase):
         import asyncio
         return asyncio.run(awaitable)
 
+    def test_artifact_report_follows_signed_redirect_without_forwarding_token(self):
+        from api.main import GitHubClient
+        import httpx
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as bundle:
+            bundle.writestr("report.json", json.dumps({"summary": {"scraped_pages": 1}}))
+        client = GitHubClient("token")
+        artifact_payload = {"artifacts": [{
+            "name": "http-web-scraper-trial-123-attempt-1",
+            "expired": False,
+            "archive_download_url": "https://api.github.com/artifacts/123/zip",
+        }]}
+        api_response = type("Response", (), {"json": lambda self: artifact_payload})()
+        redirect = httpx.Response(302, headers={"location": "https://signed.example/archive"})
+        download = AsyncMock(return_value=redirect)
+        parse_archive = AsyncMock(return_value={"summary": {"scraped_pages": 1}})
+        try:
+            with patch.object(client, "request", AsyncMock(return_value=api_response)), patch.object(
+                client.client, "get", download
+            ), patch.object(client, "download_signed_artifact", parse_archive):
+                result = self._run(client.artifact_report(
+                    "jamesiswfh", "super-scraper-beta", {"id": 123, "run_attempt": 1}
+                ))
+            self.assertEqual(result["summary"]["scraped_pages"], 1)
+            self.assertEqual(download.await_args.kwargs["follow_redirects"], False)
+            parse_archive.assert_awaited_once_with("https://signed.example/archive")
+        finally:
+            self._run(client.close())
+
+    def test_signed_artifact_download_rejects_non_https_url(self):
+        from api.main import GitHubClient
+        from fastapi import HTTPException
+
+        client = GitHubClient("token")
+        try:
+            with self.assertRaises(HTTPException) as raised:
+                self._run(client.download_signed_artifact("http://example.com/archive"))
+            self.assertEqual(raised.exception.status_code, 502)
+        finally:
+            self._run(client.close())
+
+    def test_signed_artifact_download_checks_size_before_buffering(self):
+        from api.main import GitHubClient
+        from fastapi import HTTPException
+        from unittest.mock import patch
+
+        class FakeResponse:
+            status_code = 200
+            headers = {"content-length": str(101 * 1024 * 1024)}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def aiter_bytes(self):
+                raise AssertionError("oversized response should be rejected before reading")
+
+        class FakeDownloader:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def stream(self, *args, **kwargs):
+                return FakeResponse()
+
+        client = GitHubClient("token")
+        try:
+            with patch("api.main.httpx.AsyncClient", FakeDownloader):
+                with self.assertRaises(HTTPException) as raised:
+                    self._run(client.download_signed_artifact("https://signed.example/archive"))
+            self.assertEqual(raised.exception.status_code, 413)
+        finally:
+            self._run(client.close())
+
     def test_run_matching_uses_exact_api_request_title(self):
         from api.main import find_api_run
 
