@@ -14,18 +14,33 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          # GitHub's event SHA was not fetchable by the runner in this repo.
-          # Resolve the current public default branch explicitly instead.
-          ref: main
+      # GitHub's git smart-HTTP endpoint is advertising a SHA-256 object
+      # format incompatible with the checkout action's SHA-1 client.
+      # Use the GitHub REST API to download the source archive instead.
+      - name: Download repository source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF: main
+        run: |
+          set -euo pipefail
+          mkdir source
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPOSITORY}/tarball/${REF}" \
+            -o source.tar.gz
+          tar -xzf source.tar.gz --strip-components=1 -C source
+          rm source.tar.gz
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: source/requirements.txt
       - name: Install dependencies
+        working-directory: source
         run: python -m pip install -r requirements.txt
       - name: Run unit tests
+        working-directory: source
         run: python -m unittest discover -s tests -v
