@@ -74,6 +74,12 @@ The token is only used to check out and write to the private data repository. Ne
 
 The collector only uses catalogue entries previously marked `validated`; deferred and failed sources remain excluded. It retains full text supplied in RSS/Atom content fields and extracts article-page text for queued entries only when the publisher's `robots.txt` permits the SSSBOT user agent. Article-page requests are delayed across runs to respect the configured per-domain request interval, with a persistent queue for remaining articles. Extracted text, entry metadata, body provenance and fetch status are committed to the private repository under `research/rss/` and `state/`; raw HTML is not retained. Publisher terms and access restrictions still apply.
 
+## Manual HTTP web-scraper trials
+
+The **HTTP Web Scraper Trial** GitHub Actions workflow lets you test the migrated HTTP engine, HTML scraper and publisher-domain discovery from this public repository. It accepts a specific HTTPS URL and supports exact-URL, Brave domain-search or combined runs. The workflow runs unit tests first, applies publisher robots and request limits, and exports each report, raw capture (when produced), append-only discovery history and request-governance state to the private `scraper-data-beta` repository.
+
+Configure `BOT_DATA_REPO_TOKEN` as a fine-grained Actions secret restricted to the private data repository with Contents read/write permission. Configure `BRAVE_SEARCH_API_KEY` only if you intend to use Brave search modes. See [Manual HTTP web-scraper trial](docs/WEB-SCRAPER-TRIAL.md) for the inputs and export layout.
+
 ## Data and privacy
 
 This public repository intentionally excludes private research archives, acquired results, publisher cooldown state, deduplication databases and production credentials. Operational outputs are exported to the private data repository with appropriate access controls and retention policies.
