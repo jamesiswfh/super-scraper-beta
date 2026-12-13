@@ -1,4 +1,5 @@
 name: HTTP Web Scraper Trial
+run-name: HTTP Web Scraper Trial / ${{ inputs.api_request_id || 'manual' }}
 
 on:
   workflow_dispatch:
@@ -41,6 +42,11 @@ on:
         type: choice
         options: ["5", "10", "15", "30"]
         default: "10"
+      api_request_id:
+        description: "Internal REST API correlation ID; leave blank for manual runs"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -154,8 +160,8 @@ jobs:
               Path(os.environ["REPORT_PATH"]),
               root / "state/crypto/sssbot_domains.sqlite",
               root / "research/crypto/discovered-links.jsonl",
-            root / "research/crypto/search-results.jsonl",
-            root / "research/crypto/acquisition-events.jsonl",
+              root / "research/crypto/search-results.jsonl",
+              root / "research/crypto/acquisition-events.jsonl",
           ]
           raw_dir = Path(os.environ["RAW_DIR"])
           if raw_dir.exists():
