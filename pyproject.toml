@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "super-scraper-beta"
+version = "0.1.0"
+description = "Policy-governed RSS, web acquisition and source discovery toolkit"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "feedparser>=6.0.11,<7",
+  "requests>=2.32.3,<3",
+  "httpx[http2]>=0.27,<1",
+  "aiohttp>=3.9,<4",
+  "selectolax>=0.3.21,<1",
+  "lxml>=5.2,<7",
+  "trafilatura>=1.12,<3",
+  "extruct>=0.17,<1",
+]
+
+[project.scripts]
+sssbot = "sssbot.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["sssbot*"]
