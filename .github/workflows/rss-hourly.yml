@@ -184,6 +184,7 @@ jobs:
           body_fetched = 0
           body_from_rss = sum(1 for item in fresh if item.get("article_body"))
           body_deferred = 0
+          page_body_records = []
 
           for feed_host in selected_hosts:
               feed = feed_by_host.get(feed_host)
@@ -191,7 +192,7 @@ jobs:
                   continue
               candidates = [
                   record for record in queue.values()
-                  if (urlsplit(record.get("feed_url", "")).hostname or "").lower() == feed_host
+                  if record.get("feed_name") == feed.get("name")
                   and record.get("url")
               ]
               if not candidates:
@@ -323,6 +324,7 @@ jobs:
                   article["body_sha256"] = document.content_sha256
                   article["body_extractor_version"] = document.extractor_version
                   body_fetched += 1
+                  page_body_records.append(article)
                   body_status_records.append({
                       "entry_id": article["entry_id"], "url": article_url,
                       "status": "available", "source": "article_page",
@@ -366,7 +368,12 @@ jobs:
           )
 
           safe_items = fresh
+          fresh_ids = {item["entry_id"] for item in safe_items}
           article_bodies = [item for item in safe_items if item.get("article_body")]
+          article_bodies.extend(
+              item for item in page_body_records
+              if item["entry_id"] not in fresh_ids and item.get("article_body")
+          )
           body_from_rss = sum(1 for item in article_bodies if item.get("body_source") == "rss_content")
           body_from_pages = sum(1 for item in article_bodies if item.get("body_source") == "article_page")
 
