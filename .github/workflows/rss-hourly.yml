@@ -71,6 +71,7 @@ jobs:
           FEED_LIMIT: ${{ github.event.inputs.feed_limit || '10' }}
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TRIGGER: ${{ github.event_name }}
           COMMIT_SHA: ${{ github.sha }}
@@ -139,7 +140,8 @@ jobs:
 
           now = datetime.now(timezone.utc)
           run_id = os.environ["RUN_ID"]
-          run_dir = Path("private-data/research/rss/runs") / now.strftime("%Y-%m-%d") / f"run-{run_id}"
+          run_attempt = int(os.environ["RUN_ATTEMPT"])
+          run_dir = Path("private-data/research/rss/runs") / now.strftime("%Y-%m-%d") / f"run-{run_id}-attempt-{run_attempt}"
           run_dir.mkdir(parents=True, exist_ok=False)
 
           with (run_dir / "new_entries.jsonl").open("w", encoding="utf-8") as handle:
@@ -154,6 +156,7 @@ jobs:
               "repository": os.environ["GITHUB_REPOSITORY"],
               "run_id": run_id,
               "run_number": int(os.environ["RUN_NUMBER"]),
+              "run_attempt": run_attempt,
               "run_url": os.environ["RUN_URL"],
               "trigger": os.environ["TRIGGER"],
               "commit": os.environ["COMMIT_SHA"],
@@ -196,6 +199,7 @@ jobs:
                   rows.append({
                       "date": summary_path.parts[-3],
                       "run_id": str(record["run_id"]),
+                      "attempt": int(record.get("run_attempt", 1)),
                       "success": c.get("success", 0),
                       "deferred": c.get("deferred", 0),
                       "failed": c.get("failed", 0),
@@ -205,16 +209,16 @@ jobs:
                   })
               except (OSError, ValueError, KeyError, TypeError):
                   continue
-          rows.sort(key=lambda row: (row["date"], int(row["run_id"])), reverse=True)
+          rows.sort(key=lambda row: (row["date"], int(row["run_id"]), row["attempt"]), reverse=True)
           lines = [
               "# RSS/Atom collection history", "",
               "Append-only run index. Each linked directory contains metadata-only entries, per-feed outcomes and a run summary.", "",
-              "| Date (UTC) | Run | Feeds (ok/deferred/failed) | Fetched | New | Report |",
-              "|---|---:|---:|---:|---:|---|",
+              "| Date (UTC) | Run | Attempt | Feeds (ok/deferred/failed) | Fetched | New | Report |",
+              "|---|---:|---:|---:|---:|---:|---|",
           ]
           for row in rows:
               lines.append(
-                  f'| {row["date"]} | {row["run_id"]} | '
+                  f'| {row["date"]} | {row["run_id"]} | {row["attempt"]} | '
                   f'{row["success"]}/{row["deferred"]}/{row["failed"]} | '
                   f'{row["fetched"]} | {row["new"]} | [open]({row["path"]}/) |'
               )
