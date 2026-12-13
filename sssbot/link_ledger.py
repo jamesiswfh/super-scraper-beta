@@ -66,10 +66,10 @@ def _event(event_type: str, *, run_id: str, run_attempt: str | int,
            publisher: str, url: str | None, observed_at: str,
            **metadata: object) -> dict | None:
     key = canonicalise_url(url)
-    if not key and event_type != "brave_result":
+    if not key and event_type not in {"brave_result", "search_result"}:
         return None
     safe_rejected_url = None
-    if not key and event_type == "brave_result" and isinstance(url, str):
+    if not key and event_type in {"brave_result", "search_result"} and isinstance(url, str):
         try:
             parts = urlsplit(url.strip())
             if parts.scheme.lower() == "http" and parts.hostname and not parts.username and not parts.password:
@@ -150,7 +150,7 @@ def acquisition_events(report: dict, *, run_id: str, run_attempt: str | int = 1)
             event = _event(
                 "acquisition_attempt", run_id=run_id, run_attempt=run_attempt,
                 publisher=publisher, url=url, observed_at=observed_at,
-                status="acquired", acquisition_method=method, event_index=index,
+                status="acquired", acquisition_method=method, event_index=index, result_position=index,
             )
             if event:
                 events.append(event)
@@ -168,7 +168,7 @@ def acquisition_events(report: dict, *, run_id: str, run_attempt: str | int = 1)
                 "acquisition_attempt", run_id=run_id, run_attempt=run_attempt,
                 publisher=publisher, url=error.get("url"), observed_at=observed_at,
                 status=status, error=message,
-                acquisition_method="http_acquisition", event_index=index,
+                acquisition_method="http_acquisition", event_index=index, result_position=index,
             )
             if event:
                 events.append(event)
