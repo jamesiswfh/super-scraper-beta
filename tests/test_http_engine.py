@@ -37,6 +37,7 @@ class ControllerTests(unittest.TestCase):
         url = "https://example.com/interval"
         policy = {"minimum_interval_seconds": 60, "maximum_requests_per_hour": 10}
         self.manager.reserve(url, overrides=policy)
+        self.manager.release(url)
         controller = _Controller(self.manager, domain_policy=policy)
         with patch("sssbot.http_engine.validate_public_url", return_value=url):
             with self.assertRaises(AcquisitionDeferred) as caught:
