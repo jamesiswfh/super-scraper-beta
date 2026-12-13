@@ -235,7 +235,7 @@ jobs:
                   try:
                       with HTTPXTransport(
                           manager, timeout=10, connect_timeout=5, max_bytes=262144,
-                          max_redirects=2, require_https=True, domain_policy=policy,
+                          max_redirects=0, require_https=True, domain_policy=policy,
                           allowed_redirect_hosts=[article_host],
                       ) as http:
                           robots_response = http.get(robots_url)
@@ -305,7 +305,7 @@ jobs:
               try:
                   with HTTPXTransport(
                       manager, timeout=15, connect_timeout=5, max_bytes=10 * 1024 * 1024,
-                      max_redirects=4, require_https=True, domain_policy=policy,
+                      max_redirects=0, require_https=True, domain_policy=policy,
                       allowed_redirect_hosts=[article_host],
                   ) as http:
                       response = http.get(article_url)
