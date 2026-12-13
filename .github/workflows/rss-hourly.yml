@@ -3,10 +3,6 @@ name: Hourly RSS and Atom Research
 on:
   schedule:
     - cron: "23 * * * *"
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/rss-hourly.yml"
   workflow_dispatch:
     inputs:
       feed_limit:
