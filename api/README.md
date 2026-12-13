@@ -8,7 +8,8 @@ A thin, authenticated REST facade over the existing GitHub Actions scraper workf
 - Scraping is always dispatched against `main` in `jamesiswfh/super-scraper-beta`.
 - The API accepts only the inputs supported by `web-scraper-trial.yml`.
 - GitHub Actions performs acquisition, request governance, extraction, provenance and export.
-- The API reads completed reports from the private `jamesiswfh/scraper-data-beta` repository.
+- The API retrieves completed reports from the matching GitHub Actions artifact.
+- The private `jamesiswfh/scraper-data-beta` repository remains the permanent archive.
 - No live trading functionality is exposed.
 
 ## Render deployment
@@ -28,7 +29,6 @@ Set these environment variables in Render (never commit their values):
 |---|---|
 | `SCRAPER_API_KEY` | High-entropy secret shared with authorised API clients |
 | `GITHUB_TOKEN` | Fine-grained token for `super-scraper-beta`; Actions read/write permission to dispatch and read workflow runs |
-| `DATA_REPO_TOKEN` | Separate fine-grained token for `scraper-data-beta`; Contents read-only |
 | `GITHUB_OWNER` | `jamesiswfh` |
 | `GITHUB_REPO` | `super-scraper-beta` |
 | `GITHUB_WORKFLOW` | `web-scraper-trial.yml` |
@@ -36,7 +36,7 @@ Set these environment variables in Render (never commit their values):
 
 Generate `SCRAPER_API_KEY` outside the repository, for example with `openssl rand -hex 32`. Put it in Render's environment settings and in the authorised client's secret store. Do not put it in a URL, source file, GitHub workflow input or log.
 
-The GitHub token must be able to dispatch the workflow in the public scraper repository. The data token is separate and should be read-only, scoped only to the private data repository. The workflow itself continues to use its existing Actions secrets `BOT_DATA_REPO_TOKEN` and `BRAVE_SEARCH_API_KEY`; the REST API never receives or returns those secrets.
+The GitHub token must be able to dispatch the workflow, read workflow runs, and read Actions artifacts in the public scraper repository. The workflow itself continues to use its existing Actions secrets `BOT_DATA_REPO_TOKEN` and `BRAVE_SEARCH_API_KEY`; the REST API never receives or returns those secrets. The API does not need access to the private archive.
 
 ## Authentication
 
@@ -57,7 +57,7 @@ Invalid or missing keys receive HTTP 401. Missing server-side configuration rece
 | POST | `/v1/scrape` | Dispatch a scraper run on main |
 | GET | `/v1/jobs` | List recent API-dispatched workflow runs |
 | GET | `/v1/jobs/{job_id}` | Resolve API job ID to GitHub run/status |
-| GET | `/v1/jobs/{job_id}/results` | Retrieve the completed report from private data storage |
+| GET | `/v1/jobs/{job_id}/results` | Retrieve the completed report from the matching Actions artifact |
 | GET | `/v1/documents/{document_id}?run_id={run_id}` | Retrieve one document from a run report |
 
 ### Submit a job
@@ -99,7 +99,6 @@ source .venv/bin/activate
 pip install -r api/requirements.txt
 export SCRAPER_API_KEY="$(openssl rand -hex 32)"
 export GITHUB_TOKEN="..."
-export DATA_REPO_TOKEN="..."
 uvicorn api.main:app --reload
 ```
 
