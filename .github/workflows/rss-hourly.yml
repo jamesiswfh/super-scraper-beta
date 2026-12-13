@@ -523,6 +523,7 @@ jobs:
         env:
           DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
           RUN_ID: ${{ github.run_id }}
+          RUN_DIR: ${{ steps.collect.outputs.run_dir }}
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -551,7 +552,7 @@ jobs:
               root / "state/article_body_queue.jsonl",
               root / "state/robots_cache.json",
           ]
-          run_root = root / "research/rss/runs"
+          run_root = Path(os.environ["RUN_DIR"])
           if run_root.exists():
               candidates.extend(sorted(p for p in run_root.rglob("*") if p.is_file()))
 
