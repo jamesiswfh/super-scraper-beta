@@ -1,0 +1,18 @@
+{
+  "defaults": {
+    "timeout_seconds": 12,
+    "max_response_bytes": 2000000,
+    "max_entries_per_feed": 50,
+    "max_redirects": 4,
+    "require_https": true,
+    "state_db": ".sssbot_rss_state.sqlite"
+  },
+  "feeds": [
+    {
+      "name": "Example Feed",
+      "url": "https://example.com/feed.xml",
+      "enabled": false,
+      "tags": ["example"]
+    }
+  ]
+}
