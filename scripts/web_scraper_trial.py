@@ -14,7 +14,9 @@ from urllib.robotparser import RobotFileParser
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
 from sssbot.html_scraper import HTMLScraper
 from sssbot.http_engine import HTTPStatusError, HTTPXTransport
-from sssbot.link_ledger import append_events, report_events
+from sssbot.link_ledger import (
+    acquisition_events, append_events, report_events, search_result_events,
+)
 from sssbot.source_discovery import BraveSourceSearch, SourceDiscovery, normalise_domain
 
 USER_AGENT = "SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"
@@ -97,6 +99,8 @@ def main() -> int:
     raw_dir = private_root / "research/crypto/archive/raw" / f"{run_id}-attempt-{attempt}" / cfg["domain"]
     state_db = private_root / "state/crypto/sssbot_domains.sqlite"
     ledger_path = private_root / "research/crypto/discovered-links.jsonl"
+    search_ledger_path = private_root / "research/crypto/search-results.jsonl"
+    acquisition_ledger_path = private_root / "research/crypto/acquisition-events.jsonl"
     research_dir.mkdir(parents=True, exist_ok=True)
     state_db.parent.mkdir(parents=True, exist_ok=True)
 
@@ -214,8 +218,17 @@ def main() -> int:
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if report.get("sources"):
         appended = append_events(ledger_path, report_events(report, run_id=run_id, run_attempt=attempt))
-        report["execution"]["link_ledger"] = {"path": ledger_path.as_posix(), "events_appended": appended,
-                                                "append_only": True}
+        search_appended = append_events(
+            search_ledger_path, search_result_events(report, run_id=run_id, run_attempt=attempt)
+        )
+        acquisition_appended = append_events(
+            acquisition_ledger_path, acquisition_events(report, run_id=run_id, run_attempt=attempt)
+        )
+        report["execution"]["ledgers"] = {
+            "discovered_links": {"path": ledger_path.as_posix(), "events_appended": appended, "append_only": True},
+            "search_results": {"path": search_ledger_path.as_posix(), "events_appended": search_appended, "append_only": True},
+            "acquisition_events": {"path": acquisition_ledger_path.as_posix(), "events_appended": acquisition_appended, "append_only": True},
+        }
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     # Ensure SQLite WAL data is checkpointed before exporting the database file.
