@@ -15,9 +15,7 @@ on:
         required: false
         default: "10"
         type: choice
-        options:
-          - "5"
-          - "10"
+        options: ["5", "10"]
 
 permissions:
   contents: read
@@ -29,31 +27,47 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Check out public scraper
         uses: actions/checkout@v4
+        with:
+          path: scraper
+
+      - name: Check private data export credential
+        env:
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+        run: |
+          if [ -z "$DATA_REPO_TOKEN" ]; then
+            echo "::error::Missing BOT_DATA_REPO_TOKEN. Add a fine-grained token with Contents read/write access to jamesiswfh/scraper-data-beta."
+            exit 1
+          fi
+
+      - name: Check out private data repository
+        uses: actions/checkout@v4
+        with:
+          repository: jamesiswfh/scraper-data-beta
+          ref: main
+          path: private-data
+          token: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+          persist-credentials: true
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-lock.txt
+          cache-dependency-path: scraper/requirements-lock.txt
 
       - name: Install pinned dependencies
+        working-directory: scraper
         run: python -m pip install -r requirements-lock.txt
 
-      - name: Restore deduplication and rotation state
-        uses: actions/cache@v4
-        with:
-          path: state/
-          key: rss-state-${{ github.run_id }}
-          restore-keys: |
-            rss-state-
-
-      - name: Collect a bounded catalogue batch
+      - name: Collect bounded catalogue batch and export to private repository
+        id: collect
         env:
+          PYTHONPATH: scraper
           FEED_LIMIT: ${{ github.event.inputs.feed_limit || '10' }}
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -62,7 +76,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mkdir -p state output
+          mkdir -p private-data/state private-data/research/rss/runs
           python - <<'PY'
           import json
           import os
@@ -77,21 +91,23 @@ jobs:
           if limit not in (5, 10):
               raise SystemExit("FEED_LIMIT must be 5 or 10")
 
-          catalogue = json.loads(Path("config/rss_catalogue.json").read_text(encoding="utf-8"))
+          catalogue_path = Path("scraper/config/rss_catalogue.json")
+          catalogue = json.loads(catalogue_path.read_text(encoding="utf-8"))
           defaults = dict(catalogue.get("defaults", {}))
           defaults["max_entries_per_feed"] = min(int(defaults.get("max_entries_per_feed", 50)), 20)
-          defaults["state_db"] = "state/sssbot_rss_state.sqlite"
+          defaults["state_db"] = "private-data/state/sssbot_rss_state.sqlite"
 
-          # Only use sources that passed the catalogue's previous live validation.
-          # Deferred and failed entries remain untouched and excluded.
+          # Only sources that passed the catalogue's previous live validation are eligible.
+          # Deferred and failed entries remain excluded and are not rewritten.
           by_host = defaultdict(list)
           for source in catalogue.get("feeds", []):
               if source.get("validation_status") != "validated":
                   continue
               feed = dict(source)
               feed["enabled"] = True
-              host = (urlsplit(feed.get("url", "")).hostname or "").lower()
-              if not host or urlsplit(feed["url"]).scheme.lower() != "https":
+              parsed = urlsplit(feed.get("url", ""))
+              host = (parsed.hostname or "").lower()
+              if not host or parsed.scheme.lower() != "https":
                   raise SystemExit(f"Invalid catalogue URL for {feed.get('name')}")
               by_host[host].append(feed)
 
@@ -99,7 +115,7 @@ jobs:
           if not hosts:
               raise SystemExit("No previously validated HTTPS feeds in catalogue")
 
-          rotation_file = Path("state/rss_rotation.json")
+          rotation_file = Path("private-data/state/rss_rotation.json")
           rotation = json.loads(rotation_file.read_text(encoding="utf-8")) if rotation_file.exists() else {}
           start = int(rotation.get("host_cursor", 0)) % len(hosts)
           selected_hosts = [hosts[(start + i) % len(hosts)] for i in range(min(limit, len(hosts)))]
@@ -115,18 +131,28 @@ jobs:
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
           fresh = _dedupe_with_state(items, defaults["state_db"])
 
-          # Keep output metadata-only: omit publisher-provided summaries and content.
-          safe_items = []
-          for item in fresh:
-              safe_items.append({
-                  key: value for key, value in item.items()
-                  if key not in ("summary", "content")
-              })
+          # Store only metadata. Omit publisher-provided summaries and all article content.
+          safe_items = [
+              {key: value for key, value in item.items() if key not in ("summary", "content")}
+              for item in fresh
+          ]
 
           now = datetime.now(timezone.utc)
+          run_id = os.environ["RUN_ID"]
+          run_dir = Path("private-data/research/rss/runs") / now.strftime("%Y-%m-%d") / f"run-{run_id}"
+          run_dir.mkdir(parents=True, exist_ok=False)
+
+          with (run_dir / "new_entries.jsonl").open("w", encoding="utf-8") as handle:
+              for item in safe_items:
+                  handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+          counts = {
+              state: sum(1 for item in outcomes if item["status"] == state)
+              for state in ("success", "deferred", "failed", "disabled")
+          }
           report = {
               "repository": os.environ["GITHUB_REPOSITORY"],
-              "run_id": os.environ["RUN_ID"],
+              "run_id": run_id,
               "run_number": int(os.environ["RUN_NUMBER"]),
               "run_url": os.environ["RUN_URL"],
               "trigger": os.environ["TRIGGER"],
@@ -137,22 +163,19 @@ jobs:
               "publisher_domains_total": len(hosts),
               "publisher_domains_selected": selected_hosts,
               "selected_feeds": [feed["name"] for feed in selected],
+              "feed_counts": counts,
               "feed_outcomes": outcomes,
               "fetched_entries": len(items),
               "new_entries": len(safe_items),
               "deduplicated_entries": len(items) - len(safe_items),
           }
-
-          with Path("output/new_entries.jsonl").open("w", encoding="utf-8") as handle:
-              for item in safe_items:
-                  handle.write(json.dumps(item, ensure_ascii=False) + "\n")
-          Path("output/feed_status.json").write_text(
+          (run_dir / "feed_status.json").write_text(
               json.dumps(outcomes, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
           )
-          Path("output/run_summary.json").write_text(
+          (run_dir / "run_summary.json").write_text(
               json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
           )
-          Path("output/collector.log").write_text(
+          (run_dir / "collector.log").write_text(
               "\n".join(json.dumps(item, ensure_ascii=False) for item in outcomes) + "\n",
               encoding="utf-8",
           )
@@ -163,46 +186,90 @@ jobs:
               "updated_at_utc": now.isoformat(),
           }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+          # Rebuild the index from all archived run summaries; existing run exports are retained.
+          rows = []
+          archive_root = Path("private-data/research/rss/runs")
+          for summary_path in archive_root.glob("*/run-*/run_summary.json"):
+              try:
+                  record = json.loads(summary_path.read_text(encoding="utf-8"))
+                  c = record.get("feed_counts", {})
+                  rows.append({
+                      "date": summary_path.parts[-3],
+                      "run_id": str(record["run_id"]),
+                      "success": c.get("success", 0),
+                      "deferred": c.get("deferred", 0),
+                      "failed": c.get("failed", 0),
+                      "fetched": record.get("fetched_entries", 0),
+                      "new": record.get("new_entries", 0),
+                      "path": summary_path.parent.relative_to(Path("private-data/research/rss")).as_posix(),
+                  })
+              except (OSError, ValueError, KeyError, TypeError):
+                  continue
+          rows.sort(key=lambda row: (row["date"], int(row["run_id"])), reverse=True)
+          lines = [
+              "# RSS/Atom collection history", "",
+              "Append-only run index. Each linked directory contains metadata-only entries, per-feed outcomes and a run summary.", "",
+              "| Date (UTC) | Run | Feeds (ok/deferred/failed) | Fetched | New | Report |",
+              "|---|---:|---:|---:|---:|---|",
+          ]
+          for row in rows:
+              lines.append(
+                  f'| {row["date"]} | {row["run_id"]} | '
+                  f'{row["success"]}/{row["deferred"]}/{row["failed"]} | '
+                  f'{row["fetched"]} | {row["new"]} | [open]({row["path"]}/) |'
+              )
+          index_path = Path("private-data/research/rss/INDEX.md")
+          index_path.parent.mkdir(parents=True, exist_ok=True)
+          index_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+          success_count = counts["success"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"success_feeds={success_count}\n")
+              output.write(f"new_entries={len(safe_items)}\n")
+              output.write(f"run_dir={run_dir.as_posix()}\n")
+
           print(json.dumps({
               "selected_feeds": [feed["name"] for feed in selected],
-              "success": sum(x["status"] == "success" for x in outcomes),
-              "deferred": sum(x["status"] == "deferred" for x in outcomes),
-              "failed": sum(x["status"] == "failed" for x in outcomes),
+              "feed_counts": counts,
               "fetched_entries": len(items),
               "new_entries": len(safe_items),
+              "private_export": run_dir.as_posix(),
           }, ensure_ascii=False))
-
-          if not any(item["status"] == "success" for item in outcomes):
-              raise SystemExit("No feed succeeded in this collection batch")
           PY
 
-      - name: Upload metadata-only research report
+      - name: Commit reports and persistent state to private repository
+        if: always()
+        working-directory: private-data
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/rss/
+          if [ -f state/rss_rotation.json ]; then git add state/rss_rotation.json; fi
+          if [ -f state/sssbot_rss_state.sqlite ]; then git add -f state/sssbot_rss_state.sqlite; fi
+          if git diff --cached --quiet; then
+            echo "No private data changes to commit."
+          else
+            git commit -m "rss: archive public workflow run ${{ github.run_id }}"
+            git push origin HEAD:main
+          fi
+
+      - name: Upload a convenience copy of the metadata report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rss-atom-run-${{ github.run_id }}
-          path: output/
+          path: private-data/research/rss/runs/
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Add run summary
+      - name: Enforce at least one successful feed
         if: always()
+        env:
+          SUCCESS_FEEDS: ${{ steps.collect.outputs.success_feeds || '0' }}
         run: |
-          if [ -f output/run_summary.json ]; then
-            python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          from pathlib import Path
-          report = json.loads(Path("output/run_summary.json").read_text())
-          print("# RSS/Atom collection")
-          print(f"- Validated catalogue feeds: {report['validated_feeds_available']}")
-          print(f"- Publisher domains polled: {len(report['publisher_domains_selected'])}")
-          print(f"- New metadata records: {report['new_entries']}")
-          print(f"- Deduplicated records: {report['deduplicated_entries']}")
-          print("\n| Feed | Status | Entries |")
-          print("|---|---:|---:|")
-          for item in report["feed_outcomes"]:
-              print(f"| {item['feed']} | {item['status']} | {item['items']} |")
-          PY
-          else
-            echo "Collection did not produce a report. Review the failed step logs." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SUCCESS_FEEDS" -lt 1 ]; then
+            echo "::error::No feed succeeded. Review the archived private run report and collector logs."
+            exit 1
           fi
+          echo "RSS/Atom metadata collection completed; results and persistent state were exported to the private repository."
