@@ -31,6 +31,7 @@ jobs:
       - name: Check out public scraper
         uses: actions/checkout@v4
         with:
+          ref: main
           path: scraper
 
       - name: Check private data export credential
@@ -43,6 +44,7 @@ jobs:
           fi
 
       - name: Check out private data repository
+        id: private_data
         uses: actions/checkout@v4
         with:
           repository: jamesiswfh/scraper-data-beta
@@ -241,7 +243,7 @@ jobs:
           PY
 
       - name: Commit reports and persistent state to private repository
-        if: always()
+        if: always() && steps.private_data.outcome == 'success'
         working-directory: private-data
         run: |
           set -euo pipefail
@@ -258,7 +260,7 @@ jobs:
           fi
 
       - name: Upload a convenience copy of the metadata report
-        if: always()
+        if: always() && steps.private_data.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: rss-atom-run-${{ github.run_id }}
@@ -267,7 +269,7 @@ jobs:
           retention-days: 14
 
       - name: Enforce at least one successful feed
-        if: always()
+        if: always() && steps.collect.outcome == 'success'
         env:
           SUCCESS_FEEDS: ${{ steps.collect.outputs.success_feeds || '0' }}
         run: |
