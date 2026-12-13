@@ -8,11 +8,9 @@ import json
 import os
 import uuid
 import zipfile
-import uuid
+from urllib.parse import quote, urlsplit
 from functools import lru_cache
 from typing import Literal
-from urllib.parse import quote
-
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -150,17 +148,37 @@ class GitHubClient:
         signed_url = download_response.headers.get("location")
         if not signed_url:
             raise HTTPException(status_code=502, detail="GitHub artifact download redirect is missing its location")
+        archive = await self.download_signed_artifact(signed_url)
+        return decode_artifact_report(archive)
+
+    async def download_signed_artifact(self, signed_url: str) -> bytes:
+        parsed = urlsplit(signed_url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise HTTPException(status_code=502, detail="GitHub returned an invalid artifact download URL")
+
+        max_bytes = 100 * 1024 * 1024
+        chunks: list[bytes] = []
+        total = 0
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(90.0, connect=10.0),
             follow_redirects=True,
         ) as downloader:
-            archive_response = await downloader.get(signed_url)
-        if archive_response.status_code >= 400:
-            raise HTTPException(status_code=502, detail="Could not download workflow result artifact")
-        archive = archive_response.content
-        if len(archive) > 100 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Workflow result artifact exceeds the API download limit")
-        return decode_artifact_report(archive)
+            async with downloader.stream("GET", signed_url) as response:
+                if response.status_code >= 400:
+                    raise HTTPException(status_code=502, detail="Could not download workflow result artifact")
+                content_length = response.headers.get("content-length")
+                if content_length:
+                    try:
+                        if int(content_length) > max_bytes:
+                            raise HTTPException(status_code=413, detail="Workflow result artifact exceeds the API download limit")
+                    except ValueError:
+                        pass
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise HTTPException(status_code=413, detail="Workflow result artifact exceeds the API download limit")
+                    chunks.append(chunk)
+        return b"".join(chunks)
 
 
 async def github_client():
@@ -319,6 +337,8 @@ async def get_document(document_id: str, run_id: int = Query(ge=1), gh: GitHubCl
     workflow_path = run.get("path", "").split("@", 1)[0]
     if not workflow_path.endswith(WORKFLOW_FILE):
         raise HTTPException(status_code=404, detail="Run is not the scraper workflow")
+    if run.get("status") != "completed":
+        raise HTTPException(status_code=409, detail="Scraper job has not completed")
     report = await load_report(run, gh, cfg)
     for document in report.get("sources", {}).get("documents", []):
         if document.get("document_id") == document_id:
