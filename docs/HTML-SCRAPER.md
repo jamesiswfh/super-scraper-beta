@@ -25,7 +25,7 @@ print(document.to_dict())
 observation = document.to_observation()
 ```
 
-The URL must be permitted by the publisher and the source's applicable policies. HTTP Engine controls still apply: HTTPS by default, public-destination checks, redirect validation, size/time limits, shared domain budgets and 401/403/429 handling. Robots.txt and publisher terms require separate review; automated robots enforcement is not yet implemented.
+The URL must be permitted by the publisher and the source's applicable policies. HTTP Engine controls still apply: HTTPS by default, public-destination checks, redirect validation, size/time limits, shared domain budgets and 401/403/429 handling. Direct callers of HTMLScraper remain responsible for robots.txt and publisher terms. The scheduled RSS article-body workflow separately checks and caches robots.txt before requesting linked article pages, and fails closed when robots access is denied or unavailable.
 
 ## Extraction
 
