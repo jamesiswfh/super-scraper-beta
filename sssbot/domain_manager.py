@@ -21,8 +21,10 @@ class AcquisitionDeferred(RuntimeError):
                  cooldown_seconds: int | None = None,
                  cooldown_source: str | None = None,
                  publisher_retry_after_seconds: int | None = None,
-                 retry_after_header_present: bool | None = None):
+                 retry_after_header_present: bool | None = None,
+                 deferral_reason: str | None = None):
         super().__init__(message)
+        self.deferral_reason = deferral_reason
         self.domain = domain
         self.cooldown_seconds = cooldown_seconds
         self.cooldown_source = cooldown_source
