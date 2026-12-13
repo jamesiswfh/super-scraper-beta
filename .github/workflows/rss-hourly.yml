@@ -2,7 +2,7 @@ name: Hourly RSS and Atom Research
 
 on:
   schedule:
-    - cron: "23 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       feed_limit:
