@@ -59,6 +59,22 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(result["fingerprint"], "abc")
         self.assertEqual(result["source"]["name"], "Demo")
 
+    def test_full_article_body_is_extracted_from_rss_content(self):
+        rss = b"""<?xml version="1.0"?>
+        <rss version="2.0"><channel><title>Test Channel</title>
+        <item><title>Full story</title><link>https://public.example/article</link>
+        <content:encoded xmlns:content="http://purl.org/rss/1.0/modules/content/">
+          <![CDATA[<article><p>First paragraph.</p><p>Second paragraph.</p></article>]]>
+        </content:encoded>
+        <description>Short summary.</description></item>
+        </channel></rss>"""
+        with patch("sssbot.rss._get_bytes", return_value=(rss, "https://public.example/rss")):
+            records = collect_feed({"name": "Test", "url": "https://public.example/rss"}, {})
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["article_body"], "First paragraph. Second paragraph.")
+        self.assertEqual(records[0]["body_source"], "rss_content")
+        self.assertEqual(records[0]["body_status"], "available")
+
     def test_rss_entries_are_ordered_by_publication_date(self):
         parsed = MagicMock()
         parsed.bozo = False
