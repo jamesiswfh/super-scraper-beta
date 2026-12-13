@@ -116,6 +116,70 @@ class ScraperApiTests(unittest.TestCase):
         self.assertEqual(response.json()["report"]["sources"]["documents"], [])
         artifact.assert_awaited_once()
 
+    def test_document_endpoint_returns_conflict_until_run_completes(self):
+        from api.main import GitHubClient
+
+        run = AsyncMock(return_value={
+            "path": ".github/workflows/web-scraper-trial.yml@refs/heads/main",
+            "status": "in_progress",
+        })
+        artifact = AsyncMock()
+        with patch.object(GitHubClient, "workflow_run", run), patch.object(GitHubClient, "artifact_report", artifact):
+            response = self.client.get(
+                "/v1/documents/doc-1?run_id=123",
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 409)
+        artifact.assert_not_awaited()
+
+    def test_artifact_report_handles_missing_and_expired_artifacts(self):
+        from api.main import GitHubClient
+        from fastapi import HTTPException
+
+        client = GitHubClient("token")
+        try:
+            missing = AsyncMock(return_value=type("Response", (), {"json": lambda self: {"artifacts": []}})())
+            with patch.object(client, "request", missing):
+                with self.assertRaises(HTTPException) as raised:
+                    self._run(client.artifact_report("jamesiswfh", "super-scraper-beta", {"id": 123}))
+                self.assertEqual(raised.exception.status_code, 404)
+
+            expired = AsyncMock(return_value=type("Response", (), {"json": lambda self: {"artifacts": [{
+                "name": "http-web-scraper-trial-123-attempt-1", "expired": True,
+            }]}})())
+            with patch.object(client, "request", expired):
+                with self.assertRaises(HTTPException) as raised:
+                    self._run(client.artifact_report("jamesiswfh", "super-scraper-beta", {"id": 123}))
+                self.assertEqual(raised.exception.status_code, 410)
+        finally:
+            self._run(client.close())
+
+    def test_artifact_report_rejects_unexpected_download_response(self):
+        from api.main import GitHubClient
+        from fastapi import HTTPException
+        import httpx
+
+        client = GitHubClient("token")
+        try:
+            artifacts = {"artifacts": [{
+                "name": "http-web-scraper-trial-123-attempt-1",
+                "expired": False,
+                "archive_download_url": "https://api.github.com/artifacts/123/zip",
+            }]}
+            response = type("Response", (), {"json": lambda self: artifacts})()
+            with patch.object(client, "request", AsyncMock(return_value=response)), patch.object(
+                client.client, "get", AsyncMock(return_value=httpx.Response(200))
+            ):
+                with self.assertRaises(HTTPException) as raised:
+                    self._run(client.artifact_report("jamesiswfh", "super-scraper-beta", {"id": 123}))
+                self.assertEqual(raised.exception.status_code, 502)
+        finally:
+            self._run(client.close())
+
+    def _run(self, awaitable):
+        import asyncio
+        return asyncio.run(awaitable)
+
     def test_run_matching_uses_exact_api_request_title(self):
         from api.main import find_api_run
 
