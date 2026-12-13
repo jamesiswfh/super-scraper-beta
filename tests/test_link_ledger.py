@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sssbot.link_ledger import (
-    append_events, blacklist_snapshot, canonicalise_url, queue_snapshot, report_events,
+    acquisition_events, append_events, blacklist_snapshot, canonicalise_url, queue_snapshot, report_events, search_result_events,
 )
 
 
@@ -73,6 +73,46 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(sum(e["event_type"] == "feed_entry_discovered" for e in events), 1)
         self.assertIn("deferred", [e.get("status") for e in events])
         self.assertTrue(all("html" not in e and "body" not in e for e in events))
+
+    def test_dedicated_search_ledger_preserves_accepted_and_rejected_results(self):
+        report = {
+            "created_at": "2026-12-13T12:00:00+00:00",
+            "sources": [{"name": "example.com", "discovery": {
+                "source_domain": "example.com", "query": "site:example.com crypto",
+                "search_count_requested": 20, "search_results": [
+                    {"result_position": 1, "url": "https://example.com/a?utm_source=x",
+                     "title": "A", "description": "Snippet", "decision": "accepted"},
+                    {"result_position": 2, "url": "https://other.test/b",
+                     "title": "B", "decision": "rejected", "reason": "off_domain"},
+                ],
+            }}],
+        }
+        events = search_result_events(report, run_id="run-1")
+        self.assertEqual(len(events), 2)
+        self.assertEqual([e["decision"] for e in events], ["accepted", "rejected"])
+        self.assertEqual(events[0]["url"], "https://example.com/a")
+        self.assertEqual(events[1]["url"], "https://other.test/b")
+        self.assertTrue(all(e["provider"] == "brave_web_search" for e in events))
+        self.assertNotIn("utm_source", str(events))
+
+    def test_acquisition_ledger_records_success_failure_block_and_deferral(self):
+        report = {
+            "created_at": "2026-12-13T12:00:00+00:00",
+            "sources": [{"name": "example.com", "discovery": {
+                "scraped_pages": ["https://example.com/a"],
+                "feed_urls": ["https://example.com/feed.xml"],
+                "errors": [
+                    {"url": "https://example.com/b", "error": "HTTP 500 server error"},
+                    {"url": "https://example.com/c", "error": "robots_policy_denied"},
+                    {"url": "https://example.com/d", "error": "AcquisitionDeferred"},
+                ],
+            }}],
+        }
+        events = acquisition_events(report, run_id="run-2")
+        self.assertEqual([e["status"] for e in events],
+                         ["acquired", "acquired", "failed", "blocked", "deferred"])
+        self.assertEqual(len({e["event_id"] for e in events}), 5)
+        self.assertTrue(all(e["event_type"] == "acquisition_attempt" for e in events))
 
     def test_append_is_idempotent_and_queue_deduplicates_across_observations(self):
         report = {
