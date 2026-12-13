@@ -1,0 +1,888 @@
+{
+  "catalogue_version": 1,
+  "description": "RSS/Atom-only candidate source catalogue. All entries are disabled until individually validated and reviewed.",
+  "defaults": {
+    "timeout_seconds": 12,
+    "max_response_bytes": 2000000,
+    "max_entries_per_feed": 50,
+    "max_redirects": 4,
+    "require_https": true,
+    "state_db": "data/sssbot_rss_state.sqlite",
+    "domain_policy": {
+      "minimum_interval_seconds": 1800,
+      "maximum_requests_per_hour": 2,
+      "request_lease_seconds": 60,
+      "backoff_base_seconds": 300,
+      "backoff_max_seconds": 86400
+    }
+  },
+  "feeds": [
+    {
+      "name": "CoinDesk",
+      "url": "https://www.coindesk.com/arc/outboundfeeds/rss/?outputType=xml",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "markets",
+        "regulation"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 25 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "The Block",
+      "url": "https://www.theblock.co/rss.xml",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "markets",
+        "institutional"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 20 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Cointelegraph",
+      "url": "https://cointelegraph.com/rss",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "bitcoin",
+        "web3"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 30 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Bitcoin Magazine",
+      "url": "https://bitcoinmagazine.com/feed",
+      "enabled": false,
+      "category": "bitcoin",
+      "tags": [
+        "bitcoin",
+        "mining",
+        "policy"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Decrypt",
+      "url": "https://decrypt.co/feed",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "web3",
+        "policy"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 37 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "DL News",
+      "url": "https://www.dlnews.com/arc/outboundfeeds/rss/",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "defi",
+        "markets"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 40 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Blockworks",
+      "url": "https://blockworks.com/feed",
+      "enabled": false,
+      "category": "crypto_markets",
+      "tags": [
+        "crypto",
+        "markets",
+        "institutional"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "The Defiant",
+      "url": "https://thedefiant.io/feed",
+      "enabled": false,
+      "category": "defi",
+      "tags": [
+        "defi",
+        "protocols",
+        "onchain"
+      ],
+      "priority": "high",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: domain minimum request interval; retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Rekt News",
+      "url": "https://rekt.news/rss.xml",
+      "enabled": false,
+      "category": "defi_security",
+      "tags": [
+        "defi",
+        "exploits",
+        "security"
+      ],
+      "priority": "high",
+      "validation_status": "failed",
+      "validation_note": "HTTP 500 Internal Server Error during validation; retry in a later batch",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Messari",
+      "url": "https://messari.io/rss",
+      "enabled": false,
+      "category": "crypto_research",
+      "tags": [
+        "crypto",
+        "research",
+        "protocols"
+      ],
+      "priority": "high",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: shared blockworks.com domain minimum request interval; retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "U.Today",
+      "url": "https://u.today/rss",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "markets"
+      ],
+      "priority": "low",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: collector domain cooldown was active; retry in a later batch",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Coinbase Blog",
+      "url": "https://www.coinbase.com/blog/rss.xml",
+      "enabled": false,
+      "category": "exchange_updates",
+      "tags": [
+        "crypto",
+        "exchange",
+        "policy"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 403 Forbidden; access denied by endpoint, do not bypass",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Solana News",
+      "url": "https://solana.com/news/rss.xml",
+      "enabled": false,
+      "category": "solana",
+      "tags": [
+        "solana",
+        "ecosystem",
+        "protocol"
+      ],
+      "priority": "high",
+      "validation_status": "failed",
+      "validation_note": "HTTP 429 Too Many Requests; respect rate limit and retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Glassnode Insights",
+      "url": "https://insights.glassnode.com/rss/",
+      "enabled": false,
+      "category": "onchain_analytics",
+      "tags": [
+        "bitcoin",
+        "ethereum",
+        "onchain"
+      ],
+      "priority": "high",
+      "validation_status": "failed",
+      "validation_note": "HTTP 403 Forbidden; access denied by endpoint, do not bypass",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Alchemy Blog",
+      "url": "https://www.alchemy.com/blog/rss",
+      "enabled": false,
+      "category": "web3_development",
+      "tags": [
+        "web3",
+        "infrastructure",
+        "developers"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 404 Not Found at candidate RSS URL; endpoint appears unavailable or URL may be outdated",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "L2BEAT",
+      "url": "https://l2beat.com/blog/rss.xml",
+      "enabled": false,
+      "category": "layer2",
+      "tags": [
+        "ethereum",
+        "layer2",
+        "risk"
+      ],
+      "priority": "high",
+      "validation_status": "failed",
+      "validation_note": "Candidate URL redirected to ethbeat.org and returned HTTP 404; review official feed URL before retry",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Cryptopolitan",
+      "url": "https://www.cryptopolitan.com/feed/",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "markets"
+      ],
+      "priority": "low",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 22 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "CryptoSlate",
+      "url": "https://cryptoslate.com/feed/",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "web3",
+        "markets"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Crypto Briefing",
+      "url": "https://cryptobriefing.com/feed/",
+      "enabled": false,
+      "category": "crypto_research",
+      "tags": [
+        "crypto",
+        "markets",
+        "analysis"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 30 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "CryptoNews",
+      "url": "https://cryptonews.com/news/feed/",
+      "enabled": false,
+      "category": "crypto_news",
+      "tags": [
+        "crypto",
+        "markets",
+        "regulation"
+      ],
+      "priority": "low",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 20 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Ethereum Foundation Blog",
+      "url": "https://blog.ethereum.org/en/feed.xml",
+      "enabled": false,
+      "category": "ethereum",
+      "tags": [
+        "ethereum",
+        "protocol",
+        "research"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Vitalik Buterin Blog",
+      "url": "https://vitalik.eth.limo/feed.xml",
+      "enabled": false,
+      "category": "ethereum_research",
+      "tags": [
+        "ethereum",
+        "research",
+        "governance"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Chainlink Blog",
+      "url": "https://blog.chain.link/rss/",
+      "enabled": false,
+      "category": "web3_infrastructure",
+      "tags": [
+        "chainlink",
+        "oracles",
+        "web3"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "Feed response was not well-formed XML; parser rejected invalid token",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Uniswap Blog",
+      "url": "https://blog.uniswap.org/rss.xml",
+      "enabled": false,
+      "category": "defi_protocols",
+      "tags": [
+        "defi",
+        "dex",
+        "ethereum"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 404 Not Found at candidate RSS URL",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Aave Blog",
+      "url": "https://aave.com/blog/rss.xml",
+      "enabled": false,
+      "category": "defi_protocols",
+      "tags": [
+        "defi",
+        "lending",
+        "ethereum"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "OpenAI Developers",
+      "url": "https://developers.openai.com/blog/rss.xml",
+      "enabled": false,
+      "category": "ai_development",
+      "tags": [
+        "ai",
+        "developers",
+        "models"
+      ],
+      "priority": "high",
+      "validation_status": "failed",
+      "validation_note": "HTTP 404 Not Found at candidate RSS URL",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Microsoft Research",
+      "url": "https://www.microsoft.com/en-us/research/feed/",
+      "enabled": false,
+      "category": "ai_research",
+      "tags": [
+        "ai",
+        "research",
+        "engineering"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "NVIDIA Blog",
+      "url": "https://blogs.nvidia.com/feed/",
+      "enabled": false,
+      "category": "ai_hardware",
+      "tags": [
+        "ai",
+        "compute",
+        "hardware"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 18 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "arXiv cs.AI",
+      "url": "https://rss.arxiv.org/rss/cs.AI",
+      "enabled": false,
+      "category": "academic_ai",
+      "tags": [
+        "ai",
+        "papers",
+        "research"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "arXiv cs.LG",
+      "url": "https://rss.arxiv.org/rss/cs.LG",
+      "enabled": false,
+      "category": "machine_learning",
+      "tags": [
+        "ml",
+        "papers",
+        "research"
+      ],
+      "priority": "high",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: shared rss.arxiv.org domain minimum request interval; retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "arXiv cs.CL",
+      "url": "https://rss.arxiv.org/rss/cs.CL",
+      "enabled": false,
+      "category": "nlp",
+      "tags": [
+        "llm",
+        "nlp",
+        "papers"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "arXiv cs.CR",
+      "url": "https://rss.arxiv.org/rss/cs.CR",
+      "enabled": false,
+      "category": "security_research",
+      "tags": [
+        "security",
+        "cryptography",
+        "papers"
+      ],
+      "priority": "high",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: shared rss.arxiv.org domain minimum request interval; retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "GitHub Blog",
+      "url": "https://github.blog/feed/",
+      "enabled": false,
+      "category": "developer_news",
+      "tags": [
+        "github",
+        "opensource",
+        "engineering"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "GitHub Changelog",
+      "url": "https://github.blog/changelog/feed/",
+      "enabled": false,
+      "category": "github_releases",
+      "tags": [
+        "github",
+        "releases",
+        "developer_tools"
+      ],
+      "priority": "high",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: shared github.blog domain minimum request interval; retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "GitHub Security",
+      "url": "https://github.blog/security/feed/",
+      "enabled": false,
+      "category": "developer_security",
+      "tags": [
+        "github",
+        "security",
+        "supply_chain"
+      ],
+      "priority": "high",
+      "validation_status": "deferred",
+      "validation_note": "Not tested: shared github.blog domain minimum request interval; retry after cooldown",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Google Open Source Blog",
+      "url": "https://opensource.googleblog.com/feeds/posts/default",
+      "enabled": false,
+      "category": "opensource",
+      "tags": [
+        "opensource",
+        "engineering"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 25 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Meta Engineering",
+      "url": "https://engineering.fb.com/feed/",
+      "enabled": false,
+      "category": "engineering",
+      "tags": [
+        "engineering",
+        "infrastructure",
+        "ai"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 9 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Netflix Technology Blog",
+      "url": "https://netflixtechblog.com/feed",
+      "enabled": false,
+      "category": "engineering",
+      "tags": [
+        "engineering",
+        "data",
+        "infrastructure"
+      ],
+      "priority": "low",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "AWS Open Source Blog",
+      "url": "https://aws.amazon.com/blogs/opensource/feed/",
+      "enabled": false,
+      "category": "cloud_development",
+      "tags": [
+        "aws",
+        "opensource",
+        "cloud"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 20 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Stack Overflow Blog",
+      "url": "https://stackoverflow.blog/feed/",
+      "enabled": false,
+      "category": "developer_news",
+      "tags": [
+        "developers",
+        "software",
+        "ai"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 40 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "JetBrains Blog",
+      "url": "https://blog.jetbrains.com/feed/",
+      "enabled": false,
+      "category": "developer_tools",
+      "tags": [
+        "ide",
+        "developers",
+        "tools"
+      ],
+      "priority": "low",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 12 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Krebs on Security",
+      "url": "https://krebsonsecurity.com/feed/",
+      "enabled": false,
+      "category": "cybersecurity",
+      "tags": [
+        "security",
+        "investigations",
+        "cybercrime"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Schneier on Security",
+      "url": "https://www.schneier.com/feed/atom/",
+      "enabled": false,
+      "category": "cybersecurity",
+      "tags": [
+        "security",
+        "cryptography",
+        "policy"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "SANS Internet Storm Center",
+      "url": "https://isc.sans.edu/rssfeed.xml",
+      "enabled": false,
+      "category": "threat_intelligence",
+      "tags": [
+        "security",
+        "threats",
+        "incidents"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Google Project Zero",
+      "url": "https://googleprojectzero.blogspot.com/feeds/posts/default",
+      "enabled": false,
+      "category": "vulnerability_research",
+      "tags": [
+        "security",
+        "vulnerabilities",
+        "research"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 9 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "OpenSSF Blog",
+      "url": "https://openssf.org/feed/",
+      "enabled": false,
+      "category": "software_supply_chain",
+      "tags": [
+        "security",
+        "opensource",
+        "supply_chain"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Cloudflare Blog",
+      "url": "https://blog.cloudflare.com/rss/",
+      "enabled": false,
+      "category": "internet_security",
+      "tags": [
+        "security",
+        "infrastructure",
+        "network"
+      ],
+      "priority": "medium",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 20 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Microsoft Security Blog",
+      "url": "https://www.microsoft.com/en-us/security/blog/feed/",
+      "enabled": false,
+      "category": "threat_intelligence",
+      "tags": [
+        "security",
+        "threats",
+        "enterprise"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 10 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Federal Reserve Press Releases",
+      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "enabled": false,
+      "category": "central_banks",
+      "tags": [
+        "macro",
+        "rates",
+        "us"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 20 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "ECB Press Releases",
+      "url": "https://www.ecb.europa.eu/rss/press.html",
+      "enabled": false,
+      "category": "central_banks",
+      "tags": [
+        "macro",
+        "rates",
+        "eurozone"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 15 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "IMF Blogs",
+      "url": "https://www.imf.org/en/Blogs/rss",
+      "enabled": false,
+      "category": "macro_research",
+      "tags": [
+        "macro",
+        "economics",
+        "policy"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 404 Not Found at candidate RSS URL; review official feed endpoint before retry",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "OECD Newsroom",
+      "url": "https://www.oecd.org/newsroom/rss.xml",
+      "enabled": false,
+      "category": "macro_research",
+      "tags": [
+        "macro",
+        "economics",
+        "policy"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 403 Forbidden; access denied by endpoint, do not bypass",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "BIS Publications",
+      "url": "https://www.bis.org/doclist/all_stats.rss",
+      "enabled": false,
+      "category": "central_banks",
+      "tags": [
+        "macro",
+        "banking",
+        "financial_stability"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 404 Not Found at candidate RSS URL; review official feed endpoint before retry",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "Bank of England News",
+      "url": "https://www.bankofengland.co.uk/rss/news",
+      "enabled": false,
+      "category": "central_banks",
+      "tags": [
+        "uk",
+        "macro",
+        "rates"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 50 items (collector cap)",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "TradingView Ideas",
+      "url": "https://www.tradingview.com/feed/",
+      "enabled": false,
+      "category": "trading_research",
+      "tags": [
+        "trading",
+        "markets",
+        "technical_analysis"
+      ],
+      "priority": "low",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 30 items",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "FXStreet",
+      "url": "https://www.fxstreet.com/rss/news",
+      "enabled": false,
+      "category": "fx_markets",
+      "tags": [
+        "fx",
+        "macro",
+        "markets"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "HTTP 403 Forbidden; access denied by endpoint, do not bypass",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "CFTC Press Releases",
+      "url": "https://www.cftc.gov/PressRoom/PressReleases/rss",
+      "enabled": false,
+      "category": "market_regulation",
+      "tags": [
+        "derivatives",
+        "regulation",
+        "us"
+      ],
+      "priority": "medium",
+      "validation_status": "failed",
+      "validation_note": "Feed response was not well-formed XML; parser rejected mismatched tag",
+      "validation_checked_at": "2026-12-07"
+    },
+    {
+      "name": "SEC Press Releases",
+      "url": "https://www.sec.gov/news/pressreleases.rss",
+      "enabled": false,
+      "category": "market_regulation",
+      "tags": [
+        "securities",
+        "regulation",
+        "us"
+      ],
+      "priority": "high",
+      "validation_status": "validated",
+      "validation_note": "HTTP fetch and RSS parse succeeded; 25 items",
+      "validation_checked_at": "2026-12-07"
+    }
+  ]
+}
