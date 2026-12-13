@@ -33,7 +33,11 @@ Every completed trial exports its report and any compressed raw captures to:
 
 Shared discovery history and request-governance state are persisted at:
 
-- `research/crypto/discovered-links.jsonl` (append-only discovery events)
+- `research/crypto/discovered-links.jsonl` (append-only URL discovery events)
+- `research/crypto/search-results.jsonl` (every Brave result, accepted and rejected, with query and decision provenance)
+- `research/crypto/acquisition-events.jsonl` (successful, failed, blocked and deferred acquisition attempts)
 - `state/crypto/sssbot_domains.sqlite` (per-publisher request/cooldown state)
+
+The three JSONL ledgers are append-only and de-duplicate identical event IDs on re-runs. Search-result and acquisition records contain metadata only: canonicalised URLs, titles/snippets, decisions, statuses and provenance. They do not store API credentials, response headers or raw page bodies. Raw HTML remains in the separately controlled archive when enabled.
 
 The workflow is manually triggered only. It does not schedule autonomous crawling, invoke trading, connect wallets or execute financial actions. A green run should be checked alongside the report's `summary.overall_status`; a deferred result means publisher policy or request governance prevented acquisition.
