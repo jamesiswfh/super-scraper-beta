@@ -89,7 +89,7 @@ def _event(event_type: str, *, run_id: str, run_attempt: str | int,
     }
     for name in ("title", "description", "discovered_by", "parent_url",
                  "source_domain", "depth", "published", "author",
-                 "result_position", "decision", "reason", "status", "error", "query", "search_count_requested"):
+                 "result_position", "decision", "reason", "status", "error", "query", "search_count_requested", "related_search_result_id"):
         value = metadata.get(name)
         if isinstance(value, str):
             cleaned = _safe_text(value, 2000)
@@ -105,6 +105,7 @@ def report_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> l
     """Convert a saved trial report into immutable discovery/status events."""
     observed_at = _safe_text(report.get("created_at"), 80) or datetime.now(timezone.utc).isoformat()
     events: list[dict] = []
+    search_result_ids: dict[str, str] = {}
     for source in report.get("sources", []):
         if not isinstance(source, dict):
             continue
@@ -124,6 +125,10 @@ def report_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> l
                 search_count_requested=discovery.get("search_count_requested"),
             )
             if event:
+                event["search_result_id"] = event["event_id"]
+                result_key = canonicalise_url(result.get("url"))
+                if result_key:
+                    search_result_ids[result_key] = event["event_id"]
                 events.append(event)
         for link in discovery.get("links", []):
             if not isinstance(link, dict):
@@ -156,6 +161,7 @@ def report_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> l
                 "link_status", run_id=run_id, run_attempt=run_attempt,
                 publisher=publisher, url=url, observed_at=observed_at,
                 status="acquired",
+                related_search_result_id=search_result_ids.get(canonicalise_url(url) or ""),
             )
             if event:
                 events.append(event)
@@ -171,10 +177,28 @@ def report_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> l
                 "link_status", run_id=run_id, run_attempt=run_attempt,
                 publisher=publisher, url=error.get("url"), observed_at=observed_at,
                 status=status, error=message,
+                related_search_result_id=search_result_ids.get(canonicalise_url(error.get("url")) or ""),
             )
             if event:
                 events.append(event)
     return events
+
+
+def report_event_streams(report: dict, *, run_id: str, run_attempt: str | int = 1) -> dict[str, list[dict]]:
+    """Partition report provenance into dedicated append-only research streams.
+
+    The legacy aggregate link ledger remains available for existing queue readers.
+    These streams provide clean datasets for search results, discoveries and
+    acquisition outcomes without losing rejected search results.
+    """
+    events = report_events(report, run_id=run_id, run_attempt=run_attempt)
+    return {
+        "search_results": [event for event in events if event.get("event_type") == "brave_result"],
+        "discovered_links": [event for event in events if event.get("event_type") in {
+            "link_discovered", "feed_entry_discovered",
+        }],
+        "acquisitions": [event for event in events if event.get("event_type") == "link_status"],
+    }
 
 
 def append_events(path: str | Path, events: list[dict]) -> int:
