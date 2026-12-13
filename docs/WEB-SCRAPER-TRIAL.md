@@ -31,9 +31,14 @@ Every completed trial exports its report and any compressed raw captures to:
 - `research/crypto/source-trials/YYYY-MM-DD/run-RUN_ID-attempt-N/`
 - `research/crypto/archive/raw/RUN_ID-attempt-N/`
 
-Shared discovery history and request-governance state are persisted at:
+Shared event history is written to dedicated append-only JSONL streams under `research/crypto/event-ledgers/`:
 
-- `research/crypto/discovered-links.jsonl` (append-only discovery events)
-- `state/crypto/sssbot_domains.sqlite` (per-publisher request/cooldown state)
+- `search-results.jsonl`: every Brave result, including rejected results and rejection reasons.
+- `discovered-links.jsonl`: URLs discovered from search results, pages and feeds.
+- `acquisition-events.jsonl`: acquisition outcomes, including acquired, failed, deferred and blocked attempts. Where possible, an acquisition event references the originating Brave result ID.
+
+The older `research/crypto/discovered-links.jsonl` aggregate ledger is also maintained for compatibility with existing queue readers; it is not the preferred interface for new analytics. Request-governance state remains at `state/crypto/sssbot_domains.sqlite`.
+
+Each event carries run provenance and a deterministic event ID. Re-running the same workflow attempt is idempotent, and rejected results are retained rather than discarded. The report records per-stream append counts and paths.
 
 The workflow is manually triggered only. It does not schedule autonomous crawling, invoke trading, connect wallets or execute financial actions. A green run should be checked alongside the report's `summary.overall_status`; a deferred result means publisher policy or request governance prevented acquisition.
