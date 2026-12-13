@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 GITHUB_API = "https://api.github.com"
 SCRAPER_OWNER = "jamesiswfh"
@@ -36,11 +36,7 @@ class SettingsError(RuntimeError):
 
 @lru_cache
 def settings() -> dict[str, str]:
-    required = (
-        "SCRAPER_API_KEY",
-        "GITHUB_TOKEN",
-        "DATA_REPO_TOKEN",
-    )
+    required = ("SCRAPER_API_KEY", "GITHUB_TOKEN", "DATA_REPO_TOKEN")
     values = {name: os.getenv(name, "").strip() for name in required}
     missing = [name for name, value in values.items() if not value]
     if missing:
@@ -49,7 +45,6 @@ def settings() -> dict[str, str]:
     values["GITHUB_OWNER"] = os.getenv("GITHUB_OWNER", SCRAPER_OWNER)
     values["GITHUB_REPO"] = os.getenv("GITHUB_REPO", SCRAPER_REPO)
     values["GITHUB_WORKFLOW"] = os.getenv("GITHUB_WORKFLOW", WORKFLOW_FILE)
-    values["GITHUB_REF"] = os.getenv("GITHUB_REF", "main")
     values["DATA_REPO"] = os.getenv("DATA_REPO", DATA_REPO)
     return values
 
@@ -74,6 +69,14 @@ class ScrapeRequest(BaseModel):
     max_depth: Literal[0, 1] = 0
     request_delay_seconds: Literal[5, 10, 15, 30] = 10
 
+    @field_validator("source_url")
+    @classmethod
+    def source_url_must_not_be_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("source_url must not be blank")
+        return value
+
 
 class GitHubClient:
     def __init__(self, token: str, api_url: str = GITHUB_API):
@@ -93,7 +96,6 @@ class GitHubClient:
     async def request(self, method: str, path: str, **kwargs) -> httpx.Response:
         response = await self.client.request(method, f"{self.api_url}{path}", **kwargs)
         if response.status_code >= 400:
-            # Do not return upstream response bodies, which may contain internal details.
             raise HTTPException(
                 status_code=502,
                 detail=f"GitHub API request failed ({response.status_code})",
@@ -106,12 +108,12 @@ class GitHubClient:
         if response.status_code != 204:
             raise HTTPException(status_code=502, detail="GitHub did not accept the workflow dispatch")
 
-    async def workflow_runs(self, owner: str, repo: str, workflow: str, per_page: int = 30) -> list[dict]:
+    async def workflow_runs(self, owner: str, repo: str, workflow: str, per_page: int = 100) -> list[dict]:
         path = f"/repos/{owner}/{repo}/actions/workflows/{quote(workflow, safe='')}/runs"
         response = await self.request(
             "GET",
             path,
-            params={"branch": "main", "event": "workflow_dispatch", "per_page": per_page},
+            params={"branch": "main", "event": "workflow_dispatch", "per_page": min(per_page, 100)},
         )
         return response.json().get("workflow_runs", [])
 
@@ -120,7 +122,6 @@ class GitHubClient:
         return response.json()
 
     async def data_file(self, owner: str, repo: str, path: str, token: str) -> dict:
-        # Private data repository uses a separate, read-only token.
         response = await self.client.get(
             f"{self.api_url}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}",
             headers={
@@ -142,7 +143,7 @@ class GitHubClient:
             raise HTTPException(status_code=502, detail="Archived report could not be decoded") from exc
 
 
-async def github_client() -> GitHubClient:
+async def github_client():
     try:
         cfg = settings()
     except SettingsError as exc:
@@ -163,10 +164,7 @@ def config() -> dict[str, str]:
 
 def find_api_run(runs: list[dict], request_id: str) -> dict | None:
     expected_title = WORKFLOW_RUN_NAME + request_id
-    for run in runs:
-        if run.get("display_title") == expected_title:
-            return run
-    return None
+    return next((run for run in runs if run.get("display_title") == expected_title), None)
 
 
 def public_run(run: dict) -> dict:
@@ -210,14 +208,11 @@ async def capabilities() -> dict:
 
 
 @app.post("/v1/scrape", status_code=202, dependencies=[Depends(require_api_key)])
-async def submit_scrape(
-    payload: ScrapeRequest,
-    gh: GitHubClient = Depends(github_client),
-) -> dict:
+async def submit_scrape(payload: ScrapeRequest, gh: GitHubClient = Depends(github_client)) -> dict:
     cfg = config()
     request_id = str(uuid.uuid4())
     inputs = {
-        "source_url": payload.source_url.strip(),
+        "source_url": payload.source_url,
         "discovery_mode": payload.discovery_mode,
         "keywords": payload.keywords or "",
         "brave_result_count": str(payload.brave_result_count),
@@ -243,21 +238,15 @@ async def submit_scrape(
 
 
 @app.get("/v1/jobs", dependencies=[Depends(require_api_key)])
-async def list_jobs(
-    limit: int = Query(default=20, ge=1, le=100),
-    gh: GitHubClient = Depends(github_client),
-) -> dict:
+async def list_jobs(limit: int = Query(default=20, ge=1, le=100), gh: GitHubClient = Depends(github_client)) -> dict:
     cfg = config()
-    runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], limit)
+    runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], 100)
     api_runs = [run for run in runs if str(run.get("display_title", "")).startswith(WORKFLOW_RUN_NAME)]
     return {"jobs": [public_run(run) for run in api_runs[:limit]], "count": len(api_runs[:limit])}
 
 
 @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_api_key)])
-async def get_job(
-    job_id: uuid.UUID,
-    gh: GitHubClient = Depends(github_client),
-) -> dict:
+async def get_job(job_id: uuid.UUID, gh: GitHubClient = Depends(github_client)) -> dict:
     cfg = config()
     runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], 100)
     run = find_api_run(runs, str(job_id))
@@ -276,10 +265,7 @@ async def load_report(run: dict, gh: GitHubClient, cfg: dict[str, str]) -> dict:
 
 
 @app.get("/v1/jobs/{job_id}/results", dependencies=[Depends(require_api_key)])
-async def get_job_results(
-    job_id: uuid.UUID,
-    gh: GitHubClient = Depends(github_client),
-) -> dict:
+async def get_job_results(job_id: uuid.UUID, gh: GitHubClient = Depends(github_client)) -> dict:
     cfg = config()
     runs = await gh.workflow_runs(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], cfg["GITHUB_WORKFLOW"], 100)
     run = find_api_run(runs, str(job_id))
@@ -292,14 +278,11 @@ async def get_job_results(
 
 
 @app.get("/v1/documents/{document_id}", dependencies=[Depends(require_api_key)])
-async def get_document(
-    document_id: str,
-    run_id: int = Query(ge=1),
-    gh: GitHubClient = Depends(github_client),
-) -> dict:
+async def get_document(document_id: str, run_id: int = Query(ge=1), gh: GitHubClient = Depends(github_client)) -> dict:
     cfg = config()
     run = await gh.workflow_run(cfg["GITHUB_OWNER"], cfg["GITHUB_REPO"], run_id)
-    if run.get("path", "").endswith(WORKFLOW_FILE) is False:
+    workflow_path = run.get("path", "").split("@", 1)[0]
+    if not workflow_path.endswith(WORKFLOW_FILE):
         raise HTTPException(status_code=404, detail="Run is not the scraper workflow")
     report = await load_report(run, gh, cfg)
     for document in report.get("sources", {}).get("documents", []):
