@@ -62,9 +62,21 @@ The search adapter performs a single results-page request per discovery call; it
 
 The transport's technical safeguards do not replace legal, contractual or publisher-policy review.
 
+## Hourly RSS/Atom research
+
+The `.github/workflows/rss-hourly.yml` workflow runs from this public repository. It reads the reviewed catalogue from the private `scraper-data-beta` repository, runs a bounded RSS/Atom collection batch, and commits metadata-only results plus persistent deduplication and publisher-rotation state back to that private repository.
+
+To enable the workflow, create a fine-grained GitHub personal access token restricted to **jamesiswfh/scraper-data-beta**, with **Contents: Read and write** permission. Add it to this repository under **Settings → Secrets and variables → Actions** as:
+
+`BOT_DATA_REPO_TOKEN`
+
+The token is only used to check out and write to the private data repository. Never put it in a workflow file or repository contents. The workflow runs hourly and can also be started manually with a batch size of 5 or 10 publisher domains.
+
+The collector only uses catalogue entries previously marked `validated`; deferred and failed sources remain excluded. It stores entry metadata and canonical URLs, not article bodies, raw HTML, publisher summaries or feed payloads. Results and persistent state are committed to the private repository under `research/rss/` and `state/`.
+
 ## Data and privacy
 
-This public repository intentionally excludes private research archives, scraped content, operational reports, publisher cooldown state, link ledgers and production credentials. Store those separately with appropriate access controls and retention policies.
+This public repository intentionally excludes private research archives, acquired results, publisher cooldown state, deduplication databases and production credentials. Operational outputs are exported to the private data repository with appropriate access controls and retention policies.
 
 ## Documentation
 
