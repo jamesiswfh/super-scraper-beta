@@ -51,6 +51,11 @@ def validate_request(source_url: str, mode: str, search_count: str | int,
                      request_delay: str | int) -> dict:
     if not isinstance(source_url, str) or not source_url or any(ord(c) < 32 or ord(c) == 127 for c in source_url):
         raise ValueError("source_url is required and must not contain control characters")
+    source_url = source_url.strip()
+    # Treat a bare hostname or hostname/path as HTTPS by default.
+    # An explicitly supplied non-HTTPS scheme remains invalid.
+    if "://" not in source_url:
+        source_url = f"https://{source_url}"
     try:
         parts = urlsplit(source_url)
         port = parts.port
@@ -58,8 +63,9 @@ def validate_request(source_url: str, mode: str, search_count: str | int,
         raise ValueError("source_url is malformed") from exc
     if (parts.scheme.lower() != "https" or not parts.hostname or parts.username
             or parts.password or port not in (None, 443) or parts.fragment):
-        raise ValueError("source_url must be HTTPS, without credentials, non-standard port or fragment")
+        raise ValueError("source_url must be an HTTPS address (HTTPS is added when omitted), without credentials, non-standard port or fragment")
     domain = normalise_domain(parts.hostname)
+    source_url = parts.geturl()
     if mode not in {"exact_url", "domain_search", "both"}:
         raise ValueError("mode must be exact_url, domain_search or both")
     count, limit, depth, delay = map(int, (search_count, scrape_limit, max_depth, request_delay))
