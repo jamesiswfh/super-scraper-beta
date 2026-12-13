@@ -168,7 +168,10 @@ def find_api_run(runs: list[dict], request_id: str) -> dict | None:
 
 
 def public_run(run: dict) -> dict:
+    title = str(run.get("display_title", ""))
+    job_id = title[len(WORKFLOW_RUN_NAME):] if title.startswith(WORKFLOW_RUN_NAME) else None
     return {
+        "job_id": job_id,
         "run_id": run.get("id"),
         "run_number": run.get("run_number"),
         "run_attempt": run.get("run_attempt"),
