@@ -450,8 +450,9 @@ jobs:
               encoding="utf-8",
           )
 
+          next_host_cursor = (start + len(selected_hosts)) % len(hosts) if counts["success"] > 0 else start
           rotation_file.write_text(json.dumps({
-              "host_cursor": (start + len(selected_hosts)) % len(hosts),
+              "host_cursor": next_host_cursor,
               "feed_rotation": next_feed_rotation,
               "updated_at_utc": now.isoformat(),
           }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -497,6 +498,8 @@ jobs:
           success_count = counts["success"]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"success_feeds={success_count}\n")
+              output.write(f"deferred_feeds={counts['deferred']}\n")
+              output.write(f"failed_feeds={counts['failed']}\n")
               output.write(f"new_entries={len(safe_items)}\n")
               output.write(f"run_dir={run_dir.as_posix()}\n")
 
@@ -606,9 +609,19 @@ jobs:
         if: always() && steps.collect.outcome == 'success'
         env:
           SUCCESS_FEEDS: ${{ steps.collect.outputs.success_feeds || '0' }}
+          DEFERRED_FEEDS: ${{ steps.collect.outputs.deferred_feeds || '0' }}
+          FAILED_FEEDS: ${{ steps.collect.outputs.failed_feeds || '0' }}
         run: |
+          if [ "$SUCCESS_FEEDS" -lt 1 ] && [ "$FAILED_FEEDS" -gt 0 ]; then
+            echo "::error::No feed succeeded and one or more feeds failed. Review the archived private run report."
+            exit 1
+          fi
+          if [ "$SUCCESS_FEEDS" -lt 1 ] && [ "$DEFERRED_FEEDS" -gt 0 ]; then
+            echo "All feeds were deferred by publisher/domain rate limits. State and pending article bodies were retained for the next run."
+            exit 0
+          fi
           if [ "$SUCCESS_FEEDS" -lt 1 ]; then
             echo "::error::No feed succeeded. Review the archived private run report and collector logs."
             exit 1
           fi
-          echo "RSS/Atom metadata collection completed; results and persistent state were exported to the private repository."
+          echo "RSS/Atom and article-body collection completed; results and persistent state were exported to the private repository."
