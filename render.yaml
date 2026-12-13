@@ -20,7 +20,5 @@ services:
         value: super-scraper-beta
       - key: GITHUB_WORKFLOW
         value: web-scraper-trial.yml
-      - key: GITHUB_REF
-        value: main
       - key: DATA_REPO
         value: scraper-data-beta
