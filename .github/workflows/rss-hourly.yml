@@ -95,6 +95,10 @@ jobs:
           from urllib.parse import urlsplit
 
           from sssbot.rss import collect_feed_results, _dedupe_with_state
+          from sssbot.domain_manager import AcquisitionDeferred, DomainManager
+          from sssbot.http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError
+          from sssbot.html_scraper import HTMLScraper, ScrapedDocument
+          from urllib.robotparser import RobotFileParser
 
           limit = int(os.environ.get("FEED_LIMIT", "10"))
           if limit not in (5, 10):
@@ -140,11 +144,231 @@ jobs:
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
           fresh = _dedupe_with_state(items, defaults["state_db"])
 
-          # Store only metadata. Omit publisher-provided summaries and all article content.
-          safe_items = [
-              {key: value for key, value in item.items() if key not in ("summary", "content")}
-              for item in fresh
-          ]
+          # Article-body acquisition is deliberately bounded to one linked article
+          # per selected publisher domain per run. Full text embedded in RSS/Atom
+          # is retained immediately; linked pages are fetched only after robots.txt
+          # permits the SSSBOT user agent.
+          queue_file = Path("private-data/state/article_body_queue.jsonl")
+          robots_file = Path("private-data/state/robots_cache.json")
+          queue = {}
+          if queue_file.exists():
+              for line in queue_file.read_text(encoding="utf-8").splitlines():
+                  if line.strip():
+                      record = json.loads(line)
+                      queue[record["entry_id"]] = record
+          body_status_records = []
+          for item in fresh:
+              if item.get("article_body"):
+                  item["body_status"] = "available"
+                  item["content_fetched"] = True
+                  body_status_records.append({
+                      "entry_id": item["entry_id"], "url": item.get("url"),
+                      "status": "available", "source": item.get("body_source", "rss_content")
+                  })
+              else:
+                  item["body_status"] = "pending_article_fetch"
+                  item["content_fetched"] = False
+                  queue.setdefault(item["entry_id"], item)
+
+          try:
+              robots_cache = json.loads(robots_file.read_text(encoding="utf-8")) if robots_file.exists() else {}
+          except (OSError, ValueError):
+              robots_cache = {}
+          now_epoch = datetime.now(timezone.utc).timestamp()
+          robots_ttl_seconds = 24 * 60 * 60
+          feed_by_host = {
+              (urlsplit(feed["url"]).hostname or "").lower(): feed
+              for feed in selected
+          }
+          body_attempts = 0
+          body_fetched = 0
+          body_from_rss = sum(1 for item in fresh if item.get("article_body"))
+          body_deferred = 0
+
+          for feed_host in selected_hosts:
+              feed = feed_by_host.get(feed_host)
+              if not feed:
+                  continue
+              candidates = [
+                  record for record in queue.values()
+                  if (urlsplit(record.get("feed_url", "")).hostname or "").lower() == feed_host
+                  and record.get("url")
+              ]
+              if not candidates:
+                  continue
+              candidates.sort(key=lambda record: (record.get("published") or "", record.get("collected_at") or ""))
+              article = candidates[-1]
+              article_url = article["url"]
+              article_host = (urlsplit(article_url).hostname or "").lower()
+              if not article_host or not (
+                  article_host == feed_host or article_host.endswith("." + feed_host)
+                  or feed_host.endswith("." + article_host)
+              ):
+                  article["body_status"] = "cross_domain_not_fetched"
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": "cross_domain_not_fetched"
+                  })
+                  queue.pop(article["entry_id"], None)
+                  continue
+
+              policy = {**defaults.get("domain_policy", {}), **feed.get("domain_policy", {})}
+              cache = robots_cache.get(article_host)
+              cache_fresh = False
+              if cache:
+                  try:
+                      cache_fresh = now_epoch - datetime.fromisoformat(cache["fetched_at"]).timestamp() < robots_ttl_seconds
+                  except (KeyError, ValueError, TypeError):
+                      cache_fresh = False
+
+              if not cache_fresh:
+                  robots_url = f"https://{article_host}/robots.txt"
+                  robots_status = "temporary_error"
+                  robots_lines = []
+                  manager = DomainManager(defaults["state_db"], defaults.get("domain_policy", {}))
+                  try:
+                      with HTTPXTransport(
+                          manager, timeout=10, connect_timeout=5, max_bytes=262144,
+                          max_redirects=2, require_https=True, domain_policy=policy,
+                          allowed_redirect_hosts=[article_host],
+                      ) as http:
+                          robots_response = http.get(robots_url)
+                      robots_status = "ok"
+                      robots_lines = robots_response.text.splitlines()
+                  except HTTPStatusError as exc:
+                      if exc.status_code == 404:
+                          robots_status = "not_found_allow"
+                      elif exc.status_code in (401, 403):
+                          robots_status = "denied"
+                      else:
+                          robots_status = "temporary_error"
+                  except (AcquisitionDeferred, HTTPTransportError, OSError, ValueError):
+                      robots_status = "temporary_error"
+
+                  if robots_status in ("ok", "not_found_allow", "denied"):
+                      cache = {
+                          "fetched_at": datetime.now(timezone.utc).isoformat(),
+                          "status": robots_status,
+                          "lines": robots_lines,
+                      }
+                      robots_cache[article_host] = cache
+                  else:
+                      article["body_status"] = "robots_unavailable_deferred"
+                      body_status_records.append({
+                          "entry_id": article["entry_id"], "url": article_url,
+                          "status": "robots_unavailable_deferred"
+                      })
+                      body_deferred += 1
+                      continue
+
+              if cache.get("status") == "denied":
+                  article["body_status"] = "robots_access_denied"
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": "robots_access_denied"
+                  })
+                  queue.pop(article["entry_id"], None)
+                  continue
+
+              parser = RobotFileParser()
+              parser.set_url(f"https://{article_host}/robots.txt")
+              parser.parse(cache.get("lines", []))
+              if cache.get("status") != "not_found_allow" and not parser.can_fetch("SSSBOT/1.0", article_url):
+                  article["body_status"] = "robots_disallowed"
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": "robots_disallowed"
+                  })
+                  queue.pop(article["entry_id"], None)
+                  continue
+
+              crawl_delay = parser.crawl_delay("SSSBOT/1.0")
+              request_rate = parser.request_rate("SSSBOT/1.0")
+              if crawl_delay is not None:
+                  policy["minimum_interval_seconds"] = max(
+                      int(policy.get("minimum_interval_seconds", 1800)), int(crawl_delay)
+                  )
+              if request_rate is not None and request_rate.seconds > 0:
+                  robots_hourly = max(1, int(request_rate.requests * 3600 / request_rate.seconds))
+                  policy["maximum_requests_per_hour"] = min(
+                      int(policy.get("maximum_requests_per_hour", 2)), robots_hourly
+                  )
+
+              body_attempts += 1
+              manager = DomainManager(defaults["state_db"], defaults.get("domain_policy", {}))
+              try:
+                  with HTTPXTransport(
+                      manager, timeout=15, connect_timeout=5, max_bytes=10 * 1024 * 1024,
+                      max_redirects=4, require_https=True, domain_policy=policy,
+                      allowed_redirect_hosts=[article_host],
+                  ) as http:
+                      response = http.get(article_url)
+                  document = HTMLScraper(max_html_bytes=10 * 1024 * 1024, include_links=False).scrape(
+                      response, source_id=feed.get("name", feed_host)
+                  )
+                  if not isinstance(document, ScrapedDocument) or not document.content.strip():
+                      article["body_status"] = "extraction_empty"
+                      body_status_records.append({
+                          "entry_id": article["entry_id"], "url": article_url,
+                          "status": "extraction_empty"
+                      })
+                      queue.pop(article["entry_id"], None)
+                      continue
+                  article["article_body"] = document.content[:100000]
+                  article["body_source"] = "article_page"
+                  article["body_status"] = "available"
+                  article["content_fetched"] = True
+                  article["body_fetched_at"] = document.fetched_at
+                  article["canonical_url"] = document.canonical_url
+                  article["body_sha256"] = document.content_sha256
+                  article["body_extractor_version"] = document.extractor_version
+                  body_fetched += 1
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": "available", "source": "article_page",
+                      "characters": len(article["article_body"])
+                  })
+                  queue.pop(article["entry_id"], None)
+              except AcquisitionDeferred:
+                  article["body_status"] = "request_deferred_by_domain_policy"
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": "request_deferred_by_domain_policy"
+                  })
+                  body_deferred += 1
+              except HTTPStatusError as exc:
+                  status = "access_restricted" if exc.status_code in (401, 403) else (
+                      "not_found" if exc.status_code == 404 else "http_error"
+                  )
+                  article["body_status"] = status
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": status, "http_status": exc.status_code
+                  })
+                  if status in ("access_restricted", "not_found"):
+                      queue.pop(article["entry_id"], None)
+              except (HTTPTransportError, OSError, ValueError) as exc:
+                  article["body_status"] = "fetch_error_deferred"
+                  body_status_records.append({
+                      "entry_id": article["entry_id"], "url": article_url,
+                      "status": "fetch_error_deferred", "error": str(exc)[:300]
+                  })
+                  body_deferred += 1
+
+          # Keep pending items across hourly runs; never discard temporary deferrals.
+          queue_file.write_text(
+              "".join(json.dumps(record, ensure_ascii=False) + "\\n" for record in queue.values()),
+              encoding="utf-8",
+          )
+          robots_file.write_text(
+              json.dumps(robots_cache, ensure_ascii=False, indent=2, sort_keys=True) + "\\n",
+              encoding="utf-8",
+          )
+
+          safe_items = fresh
+          article_bodies = [item for item in safe_items if item.get("article_body")]
+          body_from_rss = sum(1 for item in article_bodies if item.get("body_source") == "rss_content")
+          body_from_pages = sum(1 for item in article_bodies if item.get("body_source") == "article_page")
 
           now = datetime.now(timezone.utc)
           run_id = os.environ["RUN_ID"]
