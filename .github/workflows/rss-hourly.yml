@@ -176,9 +176,10 @@ jobs:
               robots_cache = {}
           now_epoch = datetime.now(timezone.utc).timestamp()
           robots_ttl_seconds = 24 * 60 * 60
-          feed_by_host = {
-              (urlsplit(feed["url"]).hostname or "").lower(): feed
-              for feed in selected
+          feed_by_name = {
+              source.get("name"): source
+              for source in catalogue.get("feeds", [])
+              if source.get("validation_status") == "validated"
           }
           body_attempts = 0
           body_fetched = 0
@@ -186,19 +187,23 @@ jobs:
           body_deferred = 0
           page_body_records = []
 
-          for feed_host in selected_hosts:
-              feed = feed_by_host.get(feed_host)
-              if not feed:
+          # Fetch bodies from the previous batches, not from domains polled in
+          # this run. This preserves the configured per-domain minimum interval
+          # between the feed request and the linked article request.
+          pending_by_host = {}
+          for record in queue.values():
+              source = feed_by_name.get(record.get("feed_name"))
+              if not source or not record.get("url"):
                   continue
-              candidates = [
-                  record for record in queue.values()
-                  if record.get("feed_name") == feed.get("name")
-                  and record.get("url")
-              ]
-              if not candidates:
-                  continue
+              queued_feed_host = (urlsplit(source.get("url", "")).hostname or "").lower()
+              if queued_feed_host and queued_feed_host not in selected_hosts:
+                  pending_by_host.setdefault(queued_feed_host, []).append(record)
+
+          for feed_host, candidates in sorted(pending_by_host.items()):
               candidates.sort(key=lambda record: (record.get("published") or "", record.get("collected_at") or ""))
               article = candidates[-1]
+              feed = feed_by_name[article.get("feed_name")]
+
               article_url = article["url"]
               article_host = (urlsplit(article_url).hostname or "").lower()
               if not article_host or not (
