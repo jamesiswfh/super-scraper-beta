@@ -14,22 +14,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # GitHub's git smart-HTTP endpoint is advertising a SHA-256 object
-      # format incompatible with the checkout action's SHA-1 client.
-      # Use the GitHub REST API to download the source archive instead.
       - name: Download repository source
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          REF: main
+          REF: ${{ github.sha }}
         run: |
           set -euo pipefail
           mkdir source
-          curl --fail --silent --show-error \
+          api="https://api.github.com/repos/${REPOSITORY}/tarball/${REF}"
+          curl --location --fail --silent --show-error \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${REPOSITORY}/tarball/${REF}" \
-            -o source.tar.gz
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${api}" -o source.tar.gz
+          test -s source.tar.gz
+          tar -tzf source.tar.gz >/dev/null
           tar -xzf source.tar.gz --strip-components=1 -C source
           rm source.tar.gz
       - name: Set up Python
