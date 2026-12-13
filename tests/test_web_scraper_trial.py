@@ -1,9 +1,44 @@
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from web_scraper_trial import validate_request
+from sssbot.domain_manager import AcquisitionDeferred
+from web_scraper_trial import RequestGovernanceTransport, validate_request
+
+
+class RequestGovernanceTransportTests(unittest.TestCase):
+    def test_waits_once_for_local_minimum_interval_and_retries(self):
+        transport = mock.Mock()
+        transport.get.side_effect = [
+            AcquisitionDeferred(
+                "example.com: minimum request interval; retry in 2 seconds",
+                domain="example.com", cooldown_seconds=2,
+                cooldown_source="minimum_request_interval",
+            ),
+            "response",
+        ]
+        sleeper = mock.Mock()
+        governed = RequestGovernanceTransport(transport, sleeper=sleeper)
+        self.assertEqual(governed.get("https://example.com/robots.txt"), "response")
+        sleeper.assert_called_once_with(2.25)
+        self.assertEqual(len(governed.waits), 1)
+        self.assertEqual(transport.get.call_count, 2)
+
+    def test_does_not_wait_or_retry_publisher_cooldown(self):
+        transport = mock.Mock()
+        transport.get.side_effect = AcquisitionDeferred(
+            "HTTP 429 rate limited by example.com",
+            domain="example.com", cooldown_seconds=120,
+            cooldown_source="publisher_retry_after",
+        )
+        sleeper = mock.Mock()
+        governed = RequestGovernanceTransport(transport, sleeper=sleeper)
+        with self.assertRaises(AcquisitionDeferred):
+            governed.get("https://example.com/article")
+        sleeper.assert_not_called()
+        self.assertEqual(transport.get.call_count, 1)
 
 
 class WebScraperTrialValidationTests(unittest.TestCase):
