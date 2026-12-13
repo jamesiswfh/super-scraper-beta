@@ -5,18 +5,43 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
-from sssbot.domain_manager import DomainManager
+from sssbot.domain_manager import AcquisitionDeferred, DomainManager
 from sssbot.html_scraper import HTMLScraper
 from sssbot.http_engine import HTTPStatusError, HTTPXTransport
 from sssbot.link_ledger import append_events, report_events
 from sssbot.source_discovery import BraveSourceSearch, SourceDiscovery, normalise_domain
 
 USER_AGENT = "SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"
+
+
+class RequestGovernanceTransport:
+    """Wait only for the scraper's own minimum-interval gate, never publisher cooldowns."""
+
+    def __init__(self, transport, sleeper=None):
+        self.transport = transport
+        self.sleeper = sleeper or time.sleep
+        self.waits: list[dict] = []
+
+    def get(self, url: str):
+        try:
+            return self.transport.get(url)
+        except AcquisitionDeferred as exc:
+            if (exc.cooldown_source != "minimum_request_interval"
+                    or not exc.cooldown_seconds or exc.cooldown_seconds < 1):
+                raise
+            # Add a small scheduling margin; the request gate itself remains authoritative.
+            wait_seconds = float(exc.cooldown_seconds) + 0.25
+            self.sleeper(wait_seconds)
+            self.waits.append({"url": url, "seconds": wait_seconds,
+                               "reason": "minimum_request_interval"})
+            # Retry once only. Any further deferral is returned to discovery unchanged.
+            return self.transport.get(url)
 
 
 def validate_request(source_url: str, mode: str, search_count: str | int,
@@ -91,9 +116,11 @@ def main() -> int:
         max_redirects=4, require_https=True, domain_policy=policy,
         allowed_redirect_hosts=[cfg["domain"]], user_agent=USER_AGENT,
     ) as transport:
+        governed_transport = RequestGovernanceTransport(transport)
+
         class RobotsCheckedTransport:
             def get(self, url):
-                return transport.get(url)
+                return governed_transport.get(url)
 
         def robots_allowed(url: str) -> bool:
             robots_url = f"https://{cfg['domain']}/robots.txt"
@@ -101,7 +128,7 @@ def main() -> int:
                 parser = RobotFileParser()
                 parser.set_url(robots_url)
                 try:
-                    response = transport.get(robots_url)
+                    response = governed_transport.get(robots_url)
                     parser.parse(response.text.splitlines())
                     robots_cache[robots_url] = {"parser": parser, "status": response.status_code}
                 except HTTPStatusError as exc:
@@ -150,6 +177,7 @@ def main() -> int:
                 "execution": {"manual_only": True, "live_trading": False,
                               "brave_search_calls": discovery_data.get("brave_search_calls", 0),
                               "robots_checks": len(robots_audit),
+                              "request_governance_waits": governed_transport.waits,
                               "raw_html_stored": True,
                               "raw_archive": raw_dir.as_posix()},
                 "sources": [{
@@ -166,6 +194,10 @@ def main() -> int:
                     "feed_entries": len(discovery_data.get("feed_entries", [])),
                     "brave_search_calls": discovery_data.get("brave_search_calls", 0),
                     "robots_checks": len(robots_audit),
+                    "request_governance_wait_count": len(governed_transport.waits),
+                    "request_governance_wait_seconds": round(
+                        sum(item["seconds"] for item in governed_transport.waits), 2
+                    ),
                     "errors": len(errors),
                 },
             }
@@ -196,7 +228,7 @@ def main() -> int:
             handle.write("## HTTP web-scraper trial\n\n")
             handle.write(f"- Publisher: {cfg['domain']}\n- Mode: {cfg['mode']}\n")
             handle.write(f"- Outcome: {summary.get('overall_status', 'unknown')}\n")
-            for key in ("discovered_links", "scraped_pages", "feed_urls", "feed_entries", "brave_search_calls", "robots_checks"):
+            for key in ("discovered_links", "scraped_pages", "feed_urls", "feed_entries", "brave_search_calls", "robots_checks", "request_governance_wait_count", "request_governance_wait_seconds"):
                 if key in summary:
                     handle.write(f"- {key.replace('_', ' ').title()}: {summary[key]}\n")
             handle.write(f"\nPrivate export target: `research/crypto/source-trials/{date_key}/{run_key}/`\n")
