@@ -16,6 +16,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # GitHub's event SHA was not fetchable by the runner in this repo.
+          # Resolve the current public default branch explicitly instead.
+          ref: main
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
