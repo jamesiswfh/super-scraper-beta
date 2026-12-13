@@ -12,13 +12,9 @@ services:
         sync: false
       - key: GITHUB_TOKEN
         sync: false
-      - key: DATA_REPO_TOKEN
-        sync: false
       - key: GITHUB_OWNER
         value: jamesiswfh
       - key: GITHUB_REPO
         value: super-scraper-beta
       - key: GITHUB_WORKFLOW
         value: web-scraper-trial.yml
-      - key: DATA_REPO
-        value: scraper-data-beta
