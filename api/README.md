@@ -32,7 +32,6 @@ Set these environment variables in Render (never commit their values):
 | `GITHUB_OWNER` | `jamesiswfh` |
 | `GITHUB_REPO` | `super-scraper-beta` |
 | `GITHUB_WORKFLOW` | `web-scraper-trial.yml` |
-| `GITHUB_REF` | `main` (the API deliberately dispatches main) |
 | `DATA_REPO` | `scraper-data-beta` |
 
 Generate `SCRAPER_API_KEY` outside the repository, for example with `openssl rand -hex 32`. Put it in Render's environment settings and in the authorised client's secret store. Do not put it in a URL, source file, GitHub workflow input or log.
@@ -88,9 +87,9 @@ curl -X POST "$SCRAPER_API_URL/v1/scrape" \
   -d '{"source_url":"decrypt.co","discovery_mode":"domain_search","brave_result_count":20,"scrape_limit":3,"max_depth":0,"request_delay_seconds":10}'
 ```
 
-## Workflow correlation requirement
+## Workflow correlation
 
-The production workflow on `main` must define the optional `api_request_id` workflow_dispatch input and use it in its `run-name`. This lets the API reliably map its UUID to the correct GitHub Actions run without guessing based on timestamps or confusing API jobs with manual runs. The input is correlation metadata only and does not change scraper behaviour.
+The workflow on `main` includes the optional `api_request_id` input and uses it in its run name. This lets the API reliably map its UUID to the correct GitHub Actions run without guessing based on timestamps or confusing API jobs with manual runs. The input is correlation metadata only and does not change scraper behaviour.
 
 ## Local development
 
