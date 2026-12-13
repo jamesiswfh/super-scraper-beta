@@ -1,0 +1,382 @@
+"""Safe, source-aware RSS/Atom acquisition for SSSBOT."""
+from __future__ import annotations
+
+import calendar
+import hashlib
+import ipaddress
+import json
+import sqlite3
+import socket
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import feedparser
+from lxml import etree
+
+from .domain_manager import AcquisitionDeferred, DomainManager
+from .http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError, UnsafeURL
+
+
+class FeedSafetyError(ValueError):
+    """Feed URL or response rejected by safety controls."""
+
+
+def _validate_url(url: str, require_https: bool = True) -> str:
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise FeedSafetyError(f"Malformed URL: {exc}") from exc
+    schemes = ("https",) if require_https else ("https", "http")
+    if parsed.scheme.lower() not in schemes:
+        raise FeedSafetyError("Only allowed HTTP(S) feed URLs are accepted")
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise FeedSafetyError("URL must have a hostname and no embedded credentials")
+    if port not in (None, 80, 443):
+        raise FeedSafetyError("Non-standard ports are blocked")
+    host = parsed.hostname.rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        raise FeedSafetyError("Local hostnames are blocked")
+    try:
+        addresses = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            addresses = {
+                ipaddress.ip_address(record[4][0])
+                for record in socket.getaddrinfo(
+                    host, port or (443 if parsed.scheme.lower() == "https" else 80),
+                    type=socket.SOCK_STREAM,
+                )
+            }
+        except OSError as exc:
+            raise FeedSafetyError(f"Hostname resolution failed: {exc}") from exc
+    if not addresses or any(not address.is_global for address in addresses):
+        raise FeedSafetyError("URL resolves to non-public or reserved IP address")
+    return url
+
+
+def _get_bytes(
+    url: str, *, timeout: int, max_bytes: int, max_redirects: int,
+    require_https: bool, state_path: str | None = None,
+    domain_policy: dict[str, Any] | None = None,
+    allowed_redirect_hosts: list[str] | tuple[str, ...] | None = None,
+) -> tuple[bytes, str]:
+    """Fetch RSS using the shared HTTP Engine and its cache/domain controls."""
+    _validate_url(url, require_https=require_https)
+    manager = DomainManager(state_path or ".sssbot_rss_state.sqlite", domain_policy)
+    try:
+        with HTTPXTransport(
+            manager,
+            timeout=timeout,
+            connect_timeout=min(timeout, 5),
+            max_bytes=max_bytes,
+            max_redirects=max_redirects,
+            require_https=require_https,
+            domain_policy=domain_policy,
+            allowed_redirect_hosts=allowed_redirect_hosts,
+        ) as transport:
+            result = transport.get(url)
+            return result.body, result.url
+    except AcquisitionDeferred:
+        raise
+    except HTTPStatusError as exc:
+        raise FeedSafetyError(f"HTTP {exc.status_code} from {exc.url}") from exc
+    except (HTTPTransportError, UnsafeURL, OSError, ValueError) as exc:
+        raise FeedSafetyError(f"Feed acquisition failed: {exc}") from exc
+
+
+def _feedparser_result_from_channel(channel):
+    """Rebuild a minimal RSS document from a recovered channel subtree."""
+    rss = etree.Element("rss", version="2.0")
+    rss.append(etree.fromstring(etree.tostring(channel, encoding="utf-8")))
+    return feedparser.parse(etree.tostring(rss, encoding="utf-8", xml_declaration=True))
+
+
+def parse_feed_payload(body: bytes):
+    """Parse RSS/Atom, with bounded local recovery for malformed publisher XML.
+
+    Recovery never resolves entities or accesses the network. The HTML-parser
+    fallback is deliberately limited to extracting a channel subtree; it does
+    not fetch linked resources or treat the feed as executable markup.
+    """
+    parsed = feedparser.parse(body)
+    if not parsed.bozo or parsed.entries:
+        return parsed
+
+    xml_parser = etree.XMLParser(
+        recover=True, resolve_entities=False, no_network=True,
+        huge_tree=False, remove_comments=True,
+    )
+    try:
+        root = etree.fromstring(body, parser=xml_parser)
+        if root is not None:
+            recovered = feedparser.parse(
+                etree.tostring(root, encoding="utf-8", xml_declaration=True)
+            )
+            if recovered.entries:
+                return recovered
+            channel = next(
+                (node for node in root.iter()
+                 if etree.QName(node).localname.lower() == "channel"),
+                None,
+            )
+            if channel is not None:
+                recovered = _feedparser_result_from_channel(channel)
+                if recovered.entries:
+                    return recovered
+    except (etree.XMLSyntaxError, ValueError, TypeError):
+        pass
+
+    # Recover recognised sibling <item> nodes when malformed markup inside
+    # one item causes XML recovery to discard other otherwise valid entries.
+    # The HTML parser is inert: no entities, scripts, or remote resources are
+    # resolved. Only nodes explicitly named <item> are rebuilt into RSS.
+    try:
+        from lxml import html as lxml_html
+
+        html_parser = lxml_html.HTMLParser(
+            recover=True, no_network=True, remove_comments=True,
+        )
+        document = lxml_html.fromstring(body, parser=html_parser)
+        channel = next(
+            (node for node in document.iter()
+             if isinstance(node.tag, str)
+             and etree.QName(node).localname.lower() == "channel"),
+            None,
+        )
+        if channel is not None:
+            item_nodes = [
+                node for node in channel.iter()
+                if node is not channel and isinstance(node.tag, str)
+                and etree.QName(node).localname.lower() == "item"
+            ]
+            if item_nodes:
+                rss = etree.Element("rss", version="2.0")
+                rebuilt_channel = etree.SubElement(rss, "channel")
+                title_node = next(
+                    (node for node in channel if isinstance(node.tag, str)
+                     and etree.QName(node).localname.lower() == "title"),
+                    None,
+                )
+                if title_node is not None:
+                    etree.SubElement(rebuilt_channel, "title").text = "".join(title_node.itertext()).strip()
+                for item_node in item_nodes:
+                    serialised = etree.tostring(item_node, encoding="utf-8", method="xml")
+                    rebuilt_item = etree.fromstring(
+                        serialised,
+                        parser=etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False),
+                    )
+                    rebuilt_channel.append(rebuilt_item)
+                recovered = feedparser.parse(
+                    etree.tostring(rss, encoding="utf-8", xml_declaration=True)
+                )
+                if recovered.entries:
+                    return recovered
+    except (etree.XMLSyntaxError, ValueError, TypeError):
+        pass
+
+    # Some feeds contain broken markup inside otherwise recognisable RSS.
+    # HTML's error-correcting parser can retain item boundaries where the XML
+    # parser discards the malformed channel. Rebuild only from a channel node.
+    try:
+        from lxml import html as lxml_html
+
+        html_parser = lxml_html.HTMLParser(
+            recover=True, no_network=True, remove_comments=True,
+        )
+        document = lxml_html.fromstring(body, parser=html_parser)
+        channel = next(
+            (node for node in document.iter()
+             if isinstance(node.tag, str)
+             and etree.QName(node).localname.lower() == "channel"),
+            None,
+        )
+        if channel is not None:
+            recovered = _feedparser_result_from_channel(channel)
+            if recovered.entries:
+                return recovered
+    except (etree.XMLSyntaxError, ValueError, TypeError):
+        pass
+    return parsed
+
+
+def stable_entry_id(entry: dict[str, Any], feed_url: str) -> str:
+    identity = entry.get("id") or entry.get("link") or (
+        str(entry.get("title", "")) + str(entry.get("published", ""))
+    )
+    return hashlib.sha256(
+        (feed_url + "|" + str(identity)).encode("utf-8", "replace")
+    ).hexdigest()
+
+
+def collect_feed(feed: dict[str, Any], defaults: dict[str, Any]) -> list[dict[str, Any]]:
+    name, url = feed.get("name") or feed.get("url"), feed.get("url", "")
+    require_https = bool(defaults.get("require_https", True))
+    timeout = int(defaults.get("timeout_seconds", 12))
+    max_bytes = int(defaults.get("max_response_bytes", 2_000_000))
+    max_entries = int(defaults.get("max_entries_per_feed", 50))
+    max_redirects = int(defaults.get("max_redirects", 4))
+    if not url:
+        raise FeedSafetyError("Feed URL is required")
+    if timeout < 1 or max_bytes < 1 or max_entries < 1 or max_redirects < 0:
+        raise FeedSafetyError("Limits must be positive (redirects may be zero)")
+    body, final_url = _get_bytes(
+        url, timeout=timeout, max_bytes=max_bytes,
+        max_redirects=max_redirects, require_https=require_https,
+        state_path=defaults.get("state_db"),
+        domain_policy={**defaults.get("domain_policy", {}), **feed.get("domain_policy", {})},
+        allowed_redirect_hosts=feed.get("allowed_redirect_hosts"),
+    )
+    parsed = parse_feed_payload(body)
+    if parsed.bozo and not parsed.entries:
+        raise FeedSafetyError(f"Feed parse failed: {parsed.bozo_exception}")
+    collected_at, results, seen = datetime.now(timezone.utc).isoformat(), [], set()
+    def _published_epoch(entry: dict[str, Any]) -> int:
+        value = entry.get("published_parsed") or entry.get("updated_parsed")
+        try:
+            return calendar.timegm(value) if value else 0
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    ordered_entries = sorted(parsed.entries, key=_published_epoch, reverse=True)
+    for entry in ordered_entries[:max_entries]:
+        link, title = entry.get("link"), entry.get("title", "")
+        identity = entry.get("id") or link or (
+            title + str(entry.get("published", ""))
+        )
+        if str(identity) in seen:
+            continue
+        seen.add(str(identity))
+        results.append({
+            "source_type": "rss_atom",
+            "feed_name": name,
+            "feed_url": final_url,
+            "feed_title": parsed.feed.get("title"),
+            "title": title,
+            "url": link,
+            "author": entry.get("author"),
+            "published": entry.get("published"),
+            "summary": entry.get("summary"),
+            "tags": feed.get("tags", []),
+            "entry_id": hashlib.sha256(
+                (final_url + "|" + str(identity)).encode("utf-8", "replace")
+            ).hexdigest(),
+            "collected_at": collected_at,
+            "content": None,
+            "content_fetched": False,
+        })
+    return results
+
+
+def _unseen_with_state(items: list[dict[str, Any]], state_path: str | None) -> list[dict[str, Any]]:
+    """Return items not yet recorded in the RSS seen-entry state."""
+    if not state_path:
+        return items
+    path = Path(state_path).expanduser()
+    if not path.exists():
+        return items
+    entry_ids = list(dict.fromkeys(item["entry_id"] for item in items))
+    if not entry_ids:
+        return []
+    seen: set[str] = set()
+    # Stay below SQLite's conservative 999-variable limit and only inspect IDs
+    # present in this collection batch, rather than loading the full history.
+    with sqlite3.connect(path) as db:
+        table = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='seen_entries'"
+        ).fetchone()
+        if not table:
+            return items
+        for offset in range(0, len(entry_ids), 500):
+            batch = entry_ids[offset:offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = db.execute(
+                f"SELECT entry_id FROM seen_entries WHERE entry_id IN ({placeholders})",
+                batch,
+            )
+            seen.update(row[0] for row in rows)
+    return [item for item in items if item["entry_id"] not in seen]
+
+
+def _dedupe_with_state(items: list[dict[str, Any]], state_path: str | None) -> list[dict[str, Any]]:
+    if not state_path:
+        return items
+    path = Path(state_path).expanduser()
+    if path.parent != Path("."):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    fresh, now = [], datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(path) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS seen_entries (
+            entry_id TEXT PRIMARY KEY, first_seen TEXT NOT NULL, feed_name TEXT
+        )""")
+        for item in items:
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO seen_entries(entry_id, first_seen, feed_name) VALUES (?, ?, ?)",
+                (item["entry_id"], now, item.get("feed_name")),
+            )
+            if cursor.rowcount == 1:
+                fresh.append(item)
+        db.commit()
+    return fresh
+
+
+def collect_feed_results(config: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collect enabled feeds and retain a machine-readable outcome for each feed."""
+    defaults, feeds = config.get("defaults", {}), config.get("feeds", [])
+    items: list[dict[str, Any]] = []
+    outcomes: list[dict[str, Any]] = []
+    for feed in feeds:
+        name = feed.get("name") or feed.get("url") or "unnamed feed"
+        if not feed.get("enabled", True):
+            outcomes.append({"feed": name, "status": "disabled", "items": 0})
+            continue
+        try:
+            collected = collect_feed(feed, defaults)
+            items.extend(collected)
+            outcomes.append({"feed": name, "status": "success", "items": len(collected)})
+        except AcquisitionDeferred as exc:
+            outcomes.append({"feed": name, "status": "deferred", "items": 0, "error": str(exc)})
+            print(f"[SSSBOT DEFERRED] {name}: {exc}", file=sys.stderr)
+        except Exception as exc:
+            outcomes.append({"feed": name, "status": "failed", "items": 0, "error": f"{type(exc).__name__}: {exc}"})
+            print(f"[SSSBOT RSS] {name}: {exc}", file=sys.stderr)
+    return items, outcomes
+
+
+def collect_enabled_feeds(config: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """Backward-compatible collector returning records and non-success count."""
+    items, outcomes = collect_feed_results(config)
+    failures = sum(outcome["status"] in ("deferred", "failed") for outcome in outcomes)
+    return items, failures
+
+
+def emit_new_items_with_outcomes(
+    config: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    items, outcomes = collect_feed_results(config)
+    failures = sum(outcome["status"] in ("deferred", "failed") for outcome in outcomes)
+    try:
+        fresh = _dedupe_with_state(
+            items, config.get("defaults", {}).get("state_db", ".sssbot_rss_state.sqlite")
+        )
+    except Exception as exc:
+        print(f"[SSSBOT RSS] Persistent dedupe state failed: {exc}", file=sys.stderr)
+        return [], outcomes, failures + 1
+    return fresh, outcomes, failures
+
+
+def emit_new_items(config: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """Backward-compatible collector returning records and a failure count."""
+    fresh, _outcomes, failures = emit_new_items_with_outcomes(config)
+    return fresh, failures
+
+
+def run(config: dict[str, Any]) -> int:
+    fresh, outcomes, failures = emit_new_items_with_outcomes(config)
+    for item in fresh:
+        print(json.dumps(item, ensure_ascii=False))
+    print(json.dumps({"feed_outcomes": outcomes, "feed_failures": failures}), file=sys.stderr)
+    return 1 if failures else 0
