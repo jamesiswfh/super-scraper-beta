@@ -203,8 +203,8 @@ def main() -> int:
     output_file = os.environ.get("GITHUB_OUTPUT")
     if output_file:
         with open(output_file, "a", encoding="utf-8") as handle:
-            handle.write(f"report_path={report_path.as_posix()}\\n")
-            handle.write(f"raw_dir={raw_dir.as_posix()}\\n")
+            handle.write(f"report_path={report_path.as_posix()}\n")
+            handle.write(f"raw_dir={raw_dir.as_posix()}\n")
     print(json.dumps({"report": report_path.as_posix(), "summary": summary}, ensure_ascii=False))
     return 1 if summary.get("overall_status") == "failed" else 0
 
