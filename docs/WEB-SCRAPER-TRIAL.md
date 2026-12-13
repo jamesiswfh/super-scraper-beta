@@ -1,0 +1,39 @@
+# Manual HTTP web-scraper trial
+
+The **HTTP Web Scraper Trial** workflow runs from this public repository and uses the migrated SSSBOT HTTP engine, HTML scraper and source-discovery module.
+
+## Start a trial
+
+1. Open **Actions → HTTP Web Scraper Trial → Run workflow** in `jamesiswfh/super-scraper-beta`.
+2. Enter an HTTPS article/page URL. Its hostname becomes the publisher boundary.
+3. Choose:
+   - `exact_url`: fetch the supplied URL only as the seed.
+   - `domain_search`: search Brave within the supplied URL's publisher domain.
+   - `both`: use the supplied URL and one Brave results page.
+4. Choose the result count, page-fetch limit, same-domain expansion depth and request delay.
+5. Start the workflow and inspect the Actions summary and artifact.
+
+The workflow runs the repository unit tests before making publisher requests. The scraper validates public HTTPS destinations, limits redirects to the selected publisher, checks `robots.txt`, applies the persisted per-domain request gate and does not retry around publisher restrictions. Only one Brave results page is requested per run. Exact-URL mode does not need a Brave key.
+
+## Required Actions secrets
+
+Configure these in **Settings → Secrets and variables → Actions** on the public repository:
+
+- `BOT_DATA_REPO_TOKEN`: fine-grained token restricted to `jamesiswfh/scraper-data-beta`, with **Contents: Read and write**.
+- `BRAVE_SEARCH_API_KEY`: required only for `domain_search` and `both`.
+
+The private-repository token is used only by the export step. Never put either credential in repository files or workflow inputs.
+
+## Private exports
+
+Every completed trial exports its report and any compressed raw captures to:
+
+- `research/crypto/source-trials/YYYY-MM-DD/run-RUN_ID-attempt-N/`
+- `research/crypto/archive/raw/RUN_ID-attempt-N/`
+
+Shared discovery history and request-governance state are persisted at:
+
+- `research/crypto/discovered-links.jsonl` (append-only discovery events)
+- `state/crypto/sssbot_domains.sqlite` (per-publisher request/cooldown state)
+
+The workflow is manually triggered only. It does not schedule autonomous crawling, invoke trading, connect wallets or execute financial actions. A green run should be checked alongside the report's `summary.overall_status`; a deferred result means publisher policy or request governance prevented acquisition.
