@@ -89,7 +89,7 @@ def _event(event_type: str, *, run_id: str, run_attempt: str | int,
     }
     for name in ("title", "description", "discovered_by", "parent_url",
                  "source_domain", "depth", "published", "author",
-                 "result_position", "decision", "reason", "status", "error", "query", "search_count_requested"):
+                 "result_position", "decision", "reason", "status", "error", "query", "search_count_requested", "provider", "acquisition_method", "event_index"):
         value = metadata.get(name)
         if isinstance(value, str):
             cleaned = _safe_text(value, 2000)
@@ -100,6 +100,79 @@ def _event(event_type: str, *, run_id: str, run_attempt: str | int,
     event["event_id"] = _event_id(event)
     return event
 
+
+
+
+def search_result_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> list[dict]:
+    """Create one immutable provenance event for every provider result, accepted or rejected."""
+    observed_at = _safe_text(report.get("created_at"), 80) or datetime.now(timezone.utc).isoformat()
+    events: list[dict] = []
+    for source in report.get("sources", []):
+        if not isinstance(source, dict):
+            continue
+        publisher = source.get("name") or source.get("publisher_domain") or "unknown"
+        discovery = source.get("discovery") or {}
+        for result in discovery.get("search_results", []):
+            if not isinstance(result, dict):
+                continue
+            event = _event(
+                "search_result", run_id=run_id, run_attempt=run_attempt,
+                publisher=publisher, url=result.get("url"), observed_at=observed_at,
+                title=result.get("title"), description=result.get("description"),
+                result_position=result.get("result_position"),
+                decision=result.get("decision"), reason=result.get("reason"),
+                source_domain=discovery.get("source_domain"),
+                query=discovery.get("query"),
+                search_count_requested=discovery.get("search_count_requested"),
+                provider="brave_web_search",
+            )
+            if event:
+                events.append(event)
+    return events
+
+
+def acquisition_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> list[dict]:
+    """Record each observed acquisition outcome, including failed and blocked attempts."""
+    observed_at = _safe_text(report.get("created_at"), 80) or datetime.now(timezone.utc).isoformat()
+    events: list[dict] = []
+    for source in report.get("sources", []):
+        if not isinstance(source, dict):
+            continue
+        publisher = source.get("name") or source.get("publisher_domain") or "unknown"
+        discovery = source.get("discovery") or {}
+        index = 0
+        successful = (
+            [(url, "html_page") for url in discovery.get("scraped_pages", [])]
+            + [(url, "feed") for url in discovery.get("feed_urls", [])]
+        )
+        for url, method in successful:
+            index += 1
+            event = _event(
+                "acquisition_attempt", run_id=run_id, run_attempt=run_attempt,
+                publisher=publisher, url=url, observed_at=observed_at,
+                status="acquired", acquisition_method=method, event_index=index,
+            )
+            if event:
+                events.append(event)
+        for error in discovery.get("errors", []):
+            if not isinstance(error, dict):
+                continue
+            index += 1
+            message = str(error.get("error") or "")
+            lowered = message.lower()
+            status = "deferred" if error.get("deferral") or "429" in lowered or "deferred" in lowered else (
+                "blocked" if "403" in lowered or "robots_policy_denied" in lowered
+                or ("access" in lowered and "restrict" in lowered) else "failed"
+            )
+            event = _event(
+                "acquisition_attempt", run_id=run_id, run_attempt=run_attempt,
+                publisher=publisher, url=error.get("url"), observed_at=observed_at,
+                status=status, error=message,
+                acquisition_method="http_acquisition", event_index=index,
+            )
+            if event:
+                events.append(event)
+    return events
 
 def report_events(report: dict, *, run_id: str, run_attempt: str | int = 1) -> list[dict]:
     """Convert a saved trial report into immutable discovery/status events."""
