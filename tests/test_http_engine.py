@@ -33,6 +33,19 @@ class ControllerTests(unittest.TestCase):
         self.policy={"minimum_interval_seconds":0,"maximum_requests_per_hour":10}
         self.controller=_Controller(self.manager,max_bytes=10,domain_policy=self.policy)
     def tearDown(self): self.tmp.cleanup()
+    def test_minimum_interval_deferral_has_structured_local_cooldown(self):
+        url = "https://example.com/interval"
+        policy = {"minimum_interval_seconds": 60, "maximum_requests_per_hour": 10}
+        self.manager.reserve(url, overrides=policy)
+        controller = _Controller(self.manager, domain_policy=policy)
+        with patch("sssbot.http_engine.validate_public_url", return_value=url):
+            with self.assertRaises(AcquisitionDeferred) as caught:
+                controller.reserve(url)
+        self.assertEqual(caught.exception.domain, "example.com")
+        self.assertEqual(caught.exception.cooldown_source, "minimum_request_interval")
+        self.assertGreaterEqual(caught.exception.cooldown_seconds, 1)
+        self.assertLessEqual(caught.exception.cooldown_seconds, 60)
+
     def test_result_text(self):
         r=HTTPResult("https://x","https://x",200,{"content-type":"text/html; charset=utf-8"},b"hello")
         self.assertEqual(r.text,"hello")
