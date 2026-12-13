@@ -1,0 +1,93 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from sssbot.domain_manager import AcquisitionDeferred, DomainManager
+from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, validate_public_url
+
+class URLTests(unittest.TestCase):
+    def test_https_required(self):
+        with self.assertRaises(UnsafeURL): validate_public_url("http://example.com")
+    def test_credentials_rejected(self):
+        with self.assertRaises(UnsafeURL): validate_public_url("https://u:p@example.com")
+    def test_nonstandard_port_rejected(self):
+        with self.assertRaises(UnsafeURL): validate_public_url("https://example.com:8443")
+    def test_localhost_rejected(self):
+        with self.assertRaises(UnsafeURL): validate_public_url("https://localhost")
+    def test_private_ip_rejected(self):
+        with self.assertRaises(UnsafeURL): validate_public_url("https://127.0.0.1")
+    def test_public_dns_and_fragment_normalisation(self):
+        records=[(2,1,6,"",("93.184.216.34",443))]
+        with patch("sssbot.http_engine.socket.getaddrinfo",return_value=records):
+            self.assertEqual(validate_public_url("https://example.com/a#x"),"https://example.com/a")
+    def test_mixed_public_private_dns_rejected(self):
+        records=[(2,1,6,"",("93.184.216.34",443)),(2,1,6,"",("10.0.0.1",443))]
+        with patch("sssbot.http_engine.socket.getaddrinfo",return_value=records):
+            with self.assertRaises(UnsafeURL): validate_public_url("https://example.com")
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.db=str(Path(self.tmp.name)/"state.sqlite")
+        self.manager=DomainManager(self.db,{"minimum_interval_seconds":0,"maximum_requests_per_hour":10})
+        self.policy={"minimum_interval_seconds":0,"maximum_requests_per_hour":10}
+        self.controller=_Controller(self.manager,max_bytes=10,domain_policy=self.policy)
+    def tearDown(self): self.tmp.cleanup()
+    def test_result_text(self):
+        r=HTTPResult("https://x","https://x",200,{"content-type":"text/html; charset=utf-8"},b"hello")
+        self.assertEqual(r.text,"hello")
+    def test_redirect_host_allowlist_accepts_publisher_subdomains_only(self):
+        controller = _Controller(self.manager, allowed_redirect_hosts=["publisher.example"])
+        controller.check_redirect_host("https://www.publisher.example/story")
+        with self.assertRaises(UnsafeURL):
+            controller.check_redirect_host("https://publisher.example.attacker.test/story")
+    def test_conditional_headers(self):
+        self.manager.put_cache("https://example.com/x","https://example.com/x",b"old",{"ETag":'"v1"',"Last-Modified":"y"})
+        h=self.controller.headers("https://example.com/x","GET")
+        self.assertEqual(h["If-None-Match"],'"v1"')
+        self.assertIn("If-Modified-Since",h)
+    def test_304_reuses_cached_body(self):
+        self.manager.put_cache("https://example.com/x","https://example.com/x",b"cached",{"ETag":'"v1"'})
+        result=self.controller.finish("https://example.com/x","https://example.com/x",304,{},b"","GET")
+        self.assertTrue(result.from_cache)
+        self.assertEqual(result.body,b"cached")
+    def test_429_reports_publisher_retry_after_and_enforces_cooldown(self):
+        url = "https://limited.example/feed"
+        self.manager.reserve(url)
+        with self.assertRaises(AcquisitionDeferred) as caught:
+            self.controller.finish(url, url, 429, {"retry-after": "120"}, b"", "GET")
+        self.assertIn("Retry-After is 120 seconds", str(caught.exception))
+        self.assertEqual(caught.exception.domain, "limited.example")
+        self.assertEqual(caught.exception.cooldown_seconds, 120)
+        self.assertEqual(caught.exception.cooldown_source, "publisher_retry_after")
+        self.assertEqual(caught.exception.publisher_retry_after_seconds, 120)
+        self.assertTrue(caught.exception.retry_after_header_present)
+        allowed, reason = self.manager.reserve(url)
+        self.assertFalse(allowed)
+        self.assertIn("cooldown", reason)
+
+    def test_429_without_retry_after_reports_configured_backoff(self):
+        url = "https://limited.example/no-header"
+        self.manager.reserve(url)
+        with self.assertRaises(AcquisitionDeferred) as caught:
+            self.controller.finish(url, url, 429, {}, b"", "GET")
+        self.assertIn("configured backoff", str(caught.exception))
+        self.assertEqual(caught.exception.cooldown_source, "configured_backoff")
+        self.assertEqual(caught.exception.cooldown_seconds, self.manager.policy["backoff_base_seconds"])
+        self.assertIsNone(caught.exception.publisher_retry_after_seconds)
+        self.assertFalse(caught.exception.retry_after_header_present)
+
+    def test_429_invalid_retry_after_uses_configured_fallback(self):
+        url = "https://limited.example/invalid-header"
+        self.manager.reserve(url)
+        with self.assertRaises(AcquisitionDeferred) as caught:
+            self.controller.finish(url, url, 429, {"retry-after": "not-a-date"}, b"", "GET")
+        self.assertEqual(caught.exception.cooldown_source, "configured_backoff")
+        self.assertTrue(caught.exception.retry_after_header_present)
+        self.assertIsNone(caught.exception.publisher_retry_after_seconds)
+
+    def test_304_without_cache_fails(self):
+        with self.assertRaises(Exception):
+            self.controller.finish("https://example.com/no-cache","https://example.com/no-cache",304,{},b"","GET")
+
+if __name__=="__main__": unittest.main()
