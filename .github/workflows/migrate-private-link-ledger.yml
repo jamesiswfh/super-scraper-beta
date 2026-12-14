@@ -1,6 +1,9 @@
 name: Migrate private Link Ledger history
 
 on:
+  push:
+    paths:
+      - ".github/workflows/migrate-private-link-ledger.yml"
   workflow_dispatch:
 
 permissions:
