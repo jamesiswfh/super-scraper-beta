@@ -63,6 +63,7 @@ def _get_bytes(
     require_https: bool, state_path: str | None = None,
     domain_policy: dict[str, Any] | None = None,
     allowed_redirect_hosts: list[str] | tuple[str, ...] | None = None,
+    response_metadata: dict[str, Any] | None = None,
 ) -> tuple[bytes, str]:
     """Fetch RSS using the shared HTTP Engine and its cache/domain controls."""
     _validate_url(url, require_https=require_https)
@@ -79,6 +80,15 @@ def _get_bytes(
             allowed_redirect_hosts=allowed_redirect_hosts,
         ) as transport:
             result = transport.get(url)
+            if response_metadata is not None:
+                selected = ("etag", "last-modified", "content-type", "content-length", "cache-control", "expires", "date", "vary")
+                response_metadata.update({
+                    "requested_url": result.requested_url, "final_url": result.url,
+                    "http_status": result.status_code,
+                    "headers": {key: result.headers[key] for key in selected if key in result.headers},
+                    "from_cache": bool(result.from_cache),
+                    "retrieved_at": datetime.now(timezone.utc).isoformat(),
+                })
             return result.body, result.url
     except AcquisitionDeferred:
         raise
@@ -235,6 +245,70 @@ def _extract_feed_article_body(entry: dict[str, Any], *, max_chars: int = 100_00
     return None
 
 
+
+def _json_safe(value: Any, *, depth: int = 0) -> Any:
+    """Convert feedparser values to bounded JSON-safe data."""
+    if depth > 12:
+        return "[maximum nesting depth reached]"
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value[:200_000] if isinstance(value, str) else value
+    if isinstance(value, bytes):
+        return value[:16_384].decode("utf-8", errors="replace")
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item, depth=depth + 1) for item in value[:500]]
+    if isinstance(value, dict):
+        return {str(key)[:200]: _json_safe(item, depth=depth + 1) for key, item in list(value.items())[:500]}
+    if hasattr(value, "tm_year") and hasattr(value, "tm_mon"):
+        try:
+            return datetime(*value[:6], tzinfo=timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            return str(value)
+    return str(value)[:2_000]
+
+
+def _entry_metadata(entry: dict[str, Any]) -> dict[str, Any]:
+    authors = entry.get("authors") or ([entry["author_detail"]] if entry.get("author_detail") else [])
+    if not authors and entry.get("author"):
+        authors = [{"name": entry.get("author")}]
+    normalised_authors = []
+    for author in authors if isinstance(authors, list) else [authors]:
+        if isinstance(author, dict):
+            normalised_authors.append({"name": author.get("name"), "email": author.get("email"), "uri": author.get("href") or author.get("uri")})
+        else:
+            normalised_authors.append({"name": str(author), "email": None, "uri": None})
+    links = {"alternate": [], "related": [], "comments": [], "other": []}
+    for link in entry.get("links") or []:
+        if isinstance(link, dict):
+            rel = str(link.get("rel") or "alternate").lower()
+            record = {key: link.get(key) for key in ("href", "type", "title", "hreflang", "length")}
+            record["rel"] = rel
+            links[rel if rel in ("alternate", "related", "comments") else "other"].append(record)
+    categories = []
+    for category in entry.get("tags") or []:
+        if isinstance(category, dict):
+            categories.append({key: category.get(key) for key in ("term", "scheme", "label")})
+        else:
+            categories.append({"term": str(category), "scheme": None, "label": None})
+    enclosures = []
+    for enclosure in entry.get("enclosures") or []:
+        if isinstance(enclosure, dict):
+            enclosures.append({"href": enclosure.get("href") or enclosure.get("url"), "type": enclosure.get("type"), "length": enclosure.get("length")})
+    media = {key: _json_safe(entry[key]) for key in (
+        "image", "media_thumbnail", "media_content", "media_credit", "media_description",
+        "media_keywords", "media_player", "media_rating", "media_restriction", "media_text", "media_title"
+    ) if key in entry}
+    return {
+        "identity": {"guid": entry.get("id"), "atom_id": entry.get("id") if entry.get("id") and not entry.get("guidislink") else None, "id_is_permalink": entry.get("guidislink")},
+        "authors": normalised_authors,
+        "dates": {key: _json_safe(entry.get(key)) for key in ("published", "updated", "created", "published_parsed", "updated_parsed")},
+        "categories": categories, "links": links, "enclosures": enclosures, "media": media,
+        "rights": {key: entry.get(key) for key in ("rights", "license", "copyright")},
+        "language": entry.get("language"),
+        "comments": {"url": entry.get("comments"), "count": entry.get("comment_count")},
+        "raw_entry": _json_safe(dict(entry)),
+    }
+
+
 def stable_entry_id(entry: dict[str, Any], feed_url: str) -> str:
     identity = entry.get("id") or entry.get("link") or (
         str(entry.get("title", "")) + str(entry.get("published", ""))
@@ -255,12 +329,14 @@ def collect_feed(feed: dict[str, Any], defaults: dict[str, Any]) -> list[dict[st
         raise FeedSafetyError("Feed URL is required")
     if timeout < 1 or max_bytes < 1 or max_entries < 1 or max_redirects < 0:
         raise FeedSafetyError("Limits must be positive (redirects may be zero)")
+    response_metadata: dict[str, Any] = {}
     body, final_url = _get_bytes(
         url, timeout=timeout, max_bytes=max_bytes,
         max_redirects=max_redirects, require_https=require_https,
         state_path=defaults.get("state_db"),
         domain_policy={**defaults.get("domain_policy", {}), **feed.get("domain_policy", {})},
         allowed_redirect_hosts=feed.get("allowed_redirect_hosts"),
+        response_metadata=response_metadata,
     )
     parsed = parse_feed_payload(body)
     if parsed.bozo and not parsed.entries:
@@ -283,16 +359,40 @@ def collect_feed(feed: dict[str, Any], defaults: dict[str, Any]) -> list[dict[st
             continue
         seen.add(str(identity))
         article_body = _extract_feed_article_body(entry)
+        metadata = _entry_metadata(entry)
+        feed_metadata = {
+            "title": parsed.feed.get("title"), "subtitle": parsed.feed.get("subtitle"),
+            "description": parsed.feed.get("subtitle") or parsed.feed.get("description"),
+            "language": parsed.feed.get("language"), "link": parsed.feed.get("link"),
+            "author": _json_safe(parsed.feed.get("author_detail") or parsed.feed.get("author")),
+            "image": _json_safe(parsed.feed.get("image")), "logo": parsed.feed.get("logo"),
+            "rights": parsed.feed.get("rights"), "generator": parsed.feed.get("generator"),
+            "updated": parsed.feed.get("updated"), "raw_feed": _json_safe(dict(parsed.feed)),
+        }
         results.append({
             "source_type": "rss_atom",
             "feed_name": name,
             "feed_url": final_url,
+            "configured_feed_url": url,
+            "final_feed_url": final_url,
             "feed_title": parsed.feed.get("title"),
+            "feed_metadata": feed_metadata,
+            "feed_http_response": _json_safe(response_metadata),
+            "metadata": metadata,
+            "raw_entry": metadata["raw_entry"],
             "title": title,
             "url": link,
             "author": entry.get("author"),
+            "authors": metadata["authors"],
             "published": entry.get("published"),
+            "updated": entry.get("updated"),
             "summary": entry.get("summary"),
+            "categories": metadata["categories"],
+            "links": metadata["links"],
+            "enclosures": metadata["enclosures"],
+            "media": metadata["media"],
+            "rights": metadata["rights"],
+            "language": entry.get("language"),
             "tags": feed.get("tags", []),
             "entry_id": hashlib.sha256(
                 (final_url + "|" + str(identity)).encode("utf-8", "replace")
