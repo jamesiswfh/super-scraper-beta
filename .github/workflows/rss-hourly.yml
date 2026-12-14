@@ -161,7 +161,7 @@ jobs:
                   item["body_status"] = "pending_article_fetch"
                   item["content_fetched"] = False
                   queue.setdefault(item["entry_id"], item)
-          queue_file.write_text("".join(json.dumps(record, ensure_ascii=False) + "\\n" for record in queue.values()), encoding="utf-8")
+          queue_file.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in queue.values()), encoding="utf-8")
           body_attempts = 0
           body_fetched = 0
           body_deferred = 0
@@ -314,7 +314,7 @@ jobs:
           PY
 
       - name: Export reports and persistent state through GitHub API
-        if: always() && steps.private_data.outcome == 'success'
+        if: success() && steps.collect.outcome == 'success' && steps.private_data.outcome == 'success'
         env:
           DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
           RUN_ID: ${{ github.run_id }}
