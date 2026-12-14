@@ -64,5 +64,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No migration changes to commit."
           else
+            git commit -m "Migrate historical JSONL data into private Link Ledger"
             git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$DATA_REPO_TOKEN" | base64 -w0)" push origin HEAD:main
           fi
