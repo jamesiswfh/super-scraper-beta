@@ -89,6 +89,7 @@ jobs:
           from urllib.parse import urlsplit
 
           from sssbot.rss import collect_feed_results, _dedupe_with_state
+          from sssbot.domain_manager import DomainManager
 
           limit_value = os.environ.get("FEED_LIMIT", "ALL").strip().upper()
           if limit_value == "ALL":
@@ -130,15 +131,41 @@ jobs:
           rotation = json.loads(rotation_file.read_text(encoding="utf-8")) if rotation_file.exists() else {}
           start = int(rotation.get("host_cursor", 0)) % len(hosts)
           batch_size = len(hosts) if limit is None else min(limit, len(hosts))
-          selected_hosts = [hosts[(start + i) % len(hosts)] for i in range(batch_size)]
 
-          selected = []
+          # Preflight against the persisted domain manager before applying the
+          # batch limit. This avoids spending a run on feeds that cannot yet be
+          # requested, while leaving request slots untouched for the real fetch.
+          domain_manager = DomainManager(defaults["state_db"], defaults.get("domain_policy", {}))
+          eligible_by_host = {}
+          ineligible_domains = []
           next_feed_rotation = dict(rotation.get("feed_rotation", {}))
-          for host in selected_hosts:
+          for host in hosts:
               choices = sorted(by_host[host], key=lambda item: item.get("name", ""))
-              index = int(next_feed_rotation.get(host, 0)) % len(choices)
-              selected.append(choices[index])
-              next_feed_rotation[host] = (index + 1) % len(choices)
+              first_index = int(next_feed_rotation.get(host, 0)) % len(choices)
+              ordered_choices = choices[first_index:] + choices[:first_index]
+              selected_choice = None
+              last_reason = "no eligible feed"
+              for choice in ordered_choices:
+                  policy = {**defaults.get("domain_policy", {}), **choice.get("domain_policy", {})}
+                  allowed, reason = domain_manager.can_request(choice["url"], overrides=policy)
+                  if allowed:
+                      selected_choice = choice
+                      break
+                  last_reason = reason
+              if selected_choice is None:
+                  ineligible_domains.append({"domain": host, "reason": last_reason})
+              else:
+                  eligible_by_host[host] = selected_choice
+
+          ordered_hosts = [hosts[(start + offset) % len(hosts)] for offset in range(len(hosts))]
+          selected_hosts = [host for host in ordered_hosts if host in eligible_by_host][:batch_size]
+          selected = []
+          for host in selected_hosts:
+              choice = eligible_by_host[host]
+              selected.append(choice)
+              choices = sorted(by_host[host], key=lambda item: item.get("name", ""))
+              choice_index = choices.index(choice)
+              next_feed_rotation[host] = (choice_index + 1) % len(choices)
 
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
           fresh = _dedupe_with_state(items, defaults["state_db"])
@@ -221,6 +248,9 @@ jobs:
               "validated_feeds_available": sum(len(values) for values in by_host.values()),
               "publisher_domains_total": len(hosts),
               "publisher_domains_selected": selected_hosts,
+              "eligible_publisher_domains": len(eligible_by_host),
+              "ineligible_domains": ineligible_domains,
+              "ineligible_domains_count": len(ineligible_domains),
               "selected_feeds": [feed["name"] for feed in selected],
               "feed_counts": counts,
               "feed_outcomes": outcomes,
@@ -246,7 +276,7 @@ jobs:
               encoding="utf-8",
           )
 
-          next_host_cursor = (start + len(selected_hosts)) % len(hosts) if counts["success"] > 0 else start
+          next_host_cursor = (hosts.index(selected_hosts[-1]) + 1) % len(hosts) if selected_hosts else start
           rotation_file.write_text(json.dumps({
               "host_cursor": next_host_cursor,
               "feed_rotation": next_feed_rotation,
@@ -294,6 +324,7 @@ jobs:
           success_count = counts["success"]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"success_feeds={success_count}\n")
+              output.write(f"eligible_feeds={len(selected)}\n")
               output.write(f"deferred_feeds={counts['deferred']}\n")
               output.write(f"failed_feeds={counts['failed']}\n")
               output.write(f"new_entries={len(safe_items)}\n")
@@ -405,9 +436,14 @@ jobs:
         if: always() && steps.collect.outcome == 'success'
         env:
           SUCCESS_FEEDS: ${{ steps.collect.outputs.success_feeds || '0' }}
+          ELIGIBLE_FEEDS: ${{ steps.collect.outputs.eligible_feeds || '0' }}
           DEFERRED_FEEDS: ${{ steps.collect.outputs.deferred_feeds || '0' }}
           FAILED_FEEDS: ${{ steps.collect.outputs.failed_feeds || '0' }}
         run: |
+          if [ "$ELIGIBLE_FEEDS" -lt 1 ]; then
+            echo "No feeds are currently eligible under the persisted domain request policy. No publisher requests were made."
+            exit 0
+          fi
           if [ "$SUCCESS_FEEDS" -lt 1 ] && [ "$FAILED_FEEDS" -gt 0 ]; then
             echo "::error::No feed succeeded and one or more feeds failed. Review the archived private run report."
             exit 1
