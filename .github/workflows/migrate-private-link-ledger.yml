@@ -18,9 +18,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Check out public orchestration repository
-        uses: actions/checkout@v4
-
       - name: Check private data repository credential
         env:
           DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
