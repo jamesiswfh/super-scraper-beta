@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       feed_limit:
-        description: "Maximum distinct publisher domains to poll (1–10)"
+        description: "Maximum distinct publisher domains to poll, or ALL validated domains"
         required: false
-        default: "10"
+        default: "ALL"
         type: choice
-        options: ["5", "10"]
+        options: ["5", "10", "20", "ALL"]
 
 permissions:
   contents: read
@@ -94,9 +94,16 @@ jobs:
           from sssbot.html_scraper import HTMLScraper, ScrapedDocument
           from urllib.robotparser import RobotFileParser
 
-          limit = int(os.environ.get("FEED_LIMIT", "10"))
-          if limit not in (5, 10):
-              raise SystemExit("FEED_LIMIT must be 5 or 10")
+          limit_value = os.environ.get("FEED_LIMIT", "ALL").strip().upper()
+          if limit_value == "ALL":
+              limit = None
+          else:
+              try:
+                  limit = int(limit_value)
+              except ValueError:
+                  raise SystemExit("FEED_LIMIT must be 5, 10, 20, or ALL")
+              if limit < 1:
+                  raise SystemExit("FEED_LIMIT must be a positive integer or ALL")
 
           catalogue_path = Path("private-data/catalogue/rss_catalogue.json")
           catalogue = json.loads(catalogue_path.read_text(encoding="utf-8"))
@@ -125,7 +132,8 @@ jobs:
           rotation_file = Path("private-data/state/rss_rotation.json")
           rotation = json.loads(rotation_file.read_text(encoding="utf-8")) if rotation_file.exists() else {}
           start = int(rotation.get("host_cursor", 0)) % len(hosts)
-          selected_hosts = [hosts[(start + i) % len(hosts)] for i in range(min(limit, len(hosts)))]
+          batch_size = len(hosts) if limit is None else min(limit, len(hosts))
+          selected_hosts = [hosts[(start + i) % len(hosts)] for i in range(batch_size)]
 
           selected = []
           next_feed_rotation = dict(rotation.get("feed_rotation", {}))
