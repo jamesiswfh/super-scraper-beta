@@ -1,0 +1,68 @@
+name: Migrate private Link Ledger history
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-link-ledger-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out public orchestration repository
+        uses: actions/checkout@v4
+
+      - name: Check private data repository credential
+        env:
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+        run: |
+          if [ -z "$DATA_REPO_TOKEN" ]; then
+            echo "::error::Missing BOT_DATA_REPO_TOKEN. Add a fine-grained token with Contents read/write access to jamesiswfh/scraper-data-beta."
+            exit 1
+          fi
+
+      - name: Clone private data repository
+        env:
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${DATA_REPO_TOKEN}@github.com/jamesiswfh/scraper-data-beta.git" private-data
+          git -C private-data remote set-url origin https://github.com/jamesiswfh/scraper-data-beta.git
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Import historical JSONL ledgers
+        run: |
+          set -euo pipefail
+          cd private-data
+          PYTHONPATH=. python scripts/migrate_link_ledger.py --db state/link-ledger.sqlite | tee state/link-ledger-migration-report.json
+          python - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("state/link-ledger.sqlite")
+          db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+          db.close()
+          PY
+
+      - name: Commit database and migration report to private repository
+        env:
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd private-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/link-ledger.sqlite state/link-ledger-migration-report.json
+          if git diff --cached --quiet; then
+            echo "No migration changes to commit."
+          else
+            git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$DATA_REPO_TOKEN" | base64 -w0)" push origin HEAD:main
+          fi
