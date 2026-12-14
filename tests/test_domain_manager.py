@@ -19,6 +19,35 @@ class DomainManagerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_can_request_preflight_is_read_only_and_matches_reserve(self):
+        url = "https://preflight.example/feed"
+        self.assertEqual(self.manager.can_request(url, now=1000), (True, "permitted"))
+        self.manager.reserve(url, now=1000)
+        self.manager.release(url)
+        allowed, reason = self.manager.can_request(url, now=1020)
+        self.assertFalse(allowed)
+        self.assertIn("minimum request interval", reason)
+        # Preflight must not consume or alter the request reservation.
+        self.assertEqual(self.manager.stats()[0]["request_count"], 1)
+        self.assertEqual(self.manager.can_request(url, now=1060), (True, "permitted"))
+
+    def test_can_request_respects_restricted_domains_and_hourly_budget(self):
+        restricted = "https://preflight-restricted.example/feed"
+        self.manager.reserve(restricted, now=1000)
+        self.manager.complete(restricted, 403, {}, now=1000)
+        allowed, reason = self.manager.can_request(restricted, now=5000)
+        self.assertFalse(allowed)
+        self.assertIn("access_restricted", reason)
+
+        budget = "https://preflight-budget.example/feed"
+        self.manager.reserve(budget, now=1000)
+        self.manager.complete(budget, 200, {}, now=1000)
+        self.manager.reserve(budget, now=1060)
+        self.manager.complete(budget, 200, {}, now=1060)
+        allowed, reason = self.manager.can_request(budget, now=1120)
+        self.assertFalse(allowed)
+        self.assertIn("hourly request budget", reason)
+
     def test_domain_interval_is_enforced(self):
         url = "https://example.com/feed"
         self.assertEqual(self.manager.reserve(url, now=1000), (True, "permitted"))

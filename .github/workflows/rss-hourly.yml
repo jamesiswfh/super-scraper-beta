@@ -89,10 +89,7 @@ jobs:
           from urllib.parse import urlsplit
 
           from sssbot.rss import collect_feed_results, _dedupe_with_state
-          from sssbot.domain_manager import AcquisitionDeferred, DomainManager
-          from sssbot.http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError
-          from sssbot.html_scraper import HTMLScraper, ScrapedDocument
-          from urllib.robotparser import RobotFileParser
+          from sssbot.domain_manager import DomainManager
 
           limit_value = os.environ.get("FEED_LIMIT", "ALL").strip().upper()
           if limit_value == "ALL":
@@ -117,8 +114,9 @@ jobs:
           for source in catalogue.get("feeds", []):
               if source.get("validation_status") != "validated":
                   continue
+              if not source.get("enabled", True):
+                  continue
               feed = dict(source)
-              feed["enabled"] = True
               parsed = urlsplit(feed.get("url", ""))
               host = (parsed.hostname or "").lower()
               if not host or parsed.scheme.lower() != "https":
@@ -133,25 +131,47 @@ jobs:
           rotation = json.loads(rotation_file.read_text(encoding="utf-8")) if rotation_file.exists() else {}
           start = int(rotation.get("host_cursor", 0)) % len(hosts)
           batch_size = len(hosts) if limit is None else min(limit, len(hosts))
-          selected_hosts = [hosts[(start + i) % len(hosts)] for i in range(batch_size)]
 
-          selected = []
+          # Preflight against the persisted domain manager before applying the
+          # batch limit. This avoids spending a run on feeds that cannot yet be
+          # requested, while leaving request slots untouched for the real fetch.
+          domain_manager = DomainManager(defaults["state_db"], defaults.get("domain_policy", {}))
+          eligible_by_host = {}
+          ineligible_domains = []
           next_feed_rotation = dict(rotation.get("feed_rotation", {}))
-          for host in selected_hosts:
+          for host in hosts:
               choices = sorted(by_host[host], key=lambda item: item.get("name", ""))
-              index = int(next_feed_rotation.get(host, 0)) % len(choices)
-              selected.append(choices[index])
-              next_feed_rotation[host] = (index + 1) % len(choices)
+              first_index = int(next_feed_rotation.get(host, 0)) % len(choices)
+              ordered_choices = choices[first_index:] + choices[:first_index]
+              selected_choice = None
+              last_reason = "no eligible feed"
+              for choice in ordered_choices:
+                  policy = {**defaults.get("domain_policy", {}), **choice.get("domain_policy", {})}
+                  allowed, reason = domain_manager.can_request(choice["url"], overrides=policy)
+                  if allowed:
+                      selected_choice = choice
+                      break
+                  last_reason = reason
+              if selected_choice is None:
+                  ineligible_domains.append({"domain": host, "reason": last_reason})
+              else:
+                  eligible_by_host[host] = selected_choice
+
+          ordered_hosts = [hosts[(start + offset) % len(hosts)] for offset in range(len(hosts))]
+          selected_hosts = [host for host in ordered_hosts if host in eligible_by_host][:batch_size]
+          selected = []
+          for host in selected_hosts:
+              choice = eligible_by_host[host]
+              selected.append(choice)
+              choices = sorted(by_host[host], key=lambda item: item.get("name", ""))
+              choice_index = choices.index(choice)
+              next_feed_rotation[host] = (choice_index + 1) % len(choices)
 
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
           fresh = _dedupe_with_state(items, defaults["state_db"])
 
-          # Article-body acquisition is deliberately bounded to one linked article
-          # per selected publisher domain per run. Full text embedded in RSS/Atom
-          # is retained immediately; linked pages are fetched only after robots.txt
-          # permits the SSSBOT user agent.
+          # RSS is discovery-only. Full article acquisition belongs to the web scraper.
           queue_file = Path("private-data/state/article_body_queue.jsonl")
-          robots_file = Path("private-data/state/robots_cache.json")
           queue = {}
           if queue_file.exists():
               for line in queue_file.read_text(encoding="utf-8").splitlines():
@@ -163,224 +183,21 @@ jobs:
               if item.get("article_body"):
                   item["body_status"] = "available"
                   item["content_fetched"] = True
-                  body_status_records.append({
-                      "entry_id": item["entry_id"], "url": item.get("url"),
-                      "status": "available", "source": item.get("body_source", "rss_content")
-                  })
+                  body_status_records.append({"entry_id": item["entry_id"], "url": item.get("url"), "status": "available", "source": item.get("body_source", "rss_content")})
               else:
                   item["body_status"] = "pending_article_fetch"
                   item["content_fetched"] = False
                   queue.setdefault(item["entry_id"], item)
-
-          try:
-              robots_cache = json.loads(robots_file.read_text(encoding="utf-8")) if robots_file.exists() else {}
-          except (OSError, ValueError):
-              robots_cache = {}
-          now_epoch = datetime.now(timezone.utc).timestamp()
-          robots_ttl_seconds = 24 * 60 * 60
-          feed_by_name = {
-              source.get("name"): source
-              for source in catalogue.get("feeds", [])
-              if source.get("validation_status") == "validated"
-          }
+          queue_file.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in queue.values()), encoding="utf-8")
           body_attempts = 0
           body_fetched = 0
-          body_from_rss = sum(1 for item in fresh if item.get("article_body"))
           body_deferred = 0
           page_body_records = []
-
-          # Fetch bodies from the previous batches, not from domains polled in
-          # this run. This preserves the configured per-domain minimum interval
-          # between the feed request and the linked article request.
-          pending_by_host = {}
-          for record in queue.values():
-              source = feed_by_name.get(record.get("feed_name"))
-              if not source or not record.get("url"):
-                  continue
-              queued_feed_host = (urlsplit(source.get("url", "")).hostname or "").lower()
-              if queued_feed_host and queued_feed_host not in selected_hosts:
-                  pending_by_host.setdefault(queued_feed_host, []).append(record)
-
-          for feed_host, candidates in sorted(pending_by_host.items()):
-              candidates.sort(key=lambda record: (record.get("published") or "", record.get("collected_at") or ""))
-              article = candidates[-1]
-              feed = feed_by_name[article.get("feed_name")]
-
-              article_url = article["url"]
-              article_host = (urlsplit(article_url).hostname or "").lower()
-              if not article_host or not (
-                  article_host == feed_host or article_host.endswith("." + feed_host)
-                  or feed_host.endswith("." + article_host)
-              ):
-                  article["body_status"] = "cross_domain_not_fetched"
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": "cross_domain_not_fetched"
-                  })
-                  queue.pop(article["entry_id"], None)
-                  continue
-
-              policy = {**defaults.get("domain_policy", {}), **feed.get("domain_policy", {})}
-              cache = robots_cache.get(article_host)
-              cache_fresh = False
-              if cache:
-                  try:
-                      cache_fresh = now_epoch - datetime.fromisoformat(cache["fetched_at"]).timestamp() < robots_ttl_seconds
-                  except (KeyError, ValueError, TypeError):
-                      cache_fresh = False
-
-              if not cache_fresh:
-                  robots_url = f"https://{article_host}/robots.txt"
-                  robots_status = "temporary_error"
-                  robots_lines = []
-                  manager = DomainManager(defaults["state_db"], defaults.get("domain_policy", {}))
-                  try:
-                      with HTTPXTransport(
-                          manager, timeout=10, connect_timeout=5, max_bytes=262144,
-                          max_redirects=0, require_https=True, domain_policy=policy,
-                          allowed_redirect_hosts=[article_host],
-                      ) as http:
-                          robots_response = http.get(robots_url)
-                      robots_status = "ok"
-                      robots_lines = robots_response.text.splitlines()
-                  except HTTPStatusError as exc:
-                      if exc.status_code == 404:
-                          robots_status = "not_found_allow"
-                      elif exc.status_code in (401, 403):
-                          robots_status = "denied"
-                      else:
-                          robots_status = "temporary_error"
-                  except (AcquisitionDeferred, HTTPTransportError, OSError, ValueError):
-                      robots_status = "temporary_error"
-
-                  if robots_status in ("ok", "not_found_allow", "denied"):
-                      cache = {
-                          "fetched_at": datetime.now(timezone.utc).isoformat(),
-                          "status": robots_status,
-                          "lines": robots_lines,
-                      }
-                      robots_cache[article_host] = cache
-                  else:
-                      article["body_status"] = "robots_unavailable_deferred"
-                      body_status_records.append({
-                          "entry_id": article["entry_id"], "url": article_url,
-                          "status": "robots_unavailable_deferred"
-                      })
-                      body_deferred += 1
-                      continue
-
-              if cache.get("status") == "denied":
-                  article["body_status"] = "robots_access_denied"
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": "robots_access_denied"
-                  })
-                  queue.pop(article["entry_id"], None)
-                  continue
-
-              parser = RobotFileParser()
-              parser.set_url(f"https://{article_host}/robots.txt")
-              parser.parse(cache.get("lines", []))
-              if cache.get("status") != "not_found_allow" and not parser.can_fetch("SSSBOT/1.0", article_url):
-                  article["body_status"] = "robots_disallowed"
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": "robots_disallowed"
-                  })
-                  queue.pop(article["entry_id"], None)
-                  continue
-
-              crawl_delay = parser.crawl_delay("SSSBOT/1.0")
-              request_rate = parser.request_rate("SSSBOT/1.0")
-              if crawl_delay is not None:
-                  policy["minimum_interval_seconds"] = max(
-                      int(policy.get("minimum_interval_seconds", 1800)), int(crawl_delay)
-                  )
-              if request_rate is not None and request_rate.seconds > 0:
-                  robots_hourly = max(1, int(request_rate.requests * 3600 / request_rate.seconds))
-                  policy["maximum_requests_per_hour"] = min(
-                      int(policy.get("maximum_requests_per_hour", 2)), robots_hourly
-                  )
-
-              body_attempts += 1
-              manager = DomainManager(defaults["state_db"], defaults.get("domain_policy", {}))
-              try:
-                  with HTTPXTransport(
-                      manager, timeout=15, connect_timeout=5, max_bytes=10 * 1024 * 1024,
-                      max_redirects=0, require_https=True, domain_policy=policy,
-                      allowed_redirect_hosts=[article_host],
-                  ) as http:
-                      response = http.get(article_url)
-                  document = HTMLScraper(max_html_bytes=10 * 1024 * 1024, include_links=False).scrape(
-                      response, source_id=feed.get("name", feed_host)
-                  )
-                  if not isinstance(document, ScrapedDocument) or not document.content.strip():
-                      article["body_status"] = "extraction_empty"
-                      body_status_records.append({
-                          "entry_id": article["entry_id"], "url": article_url,
-                          "status": "extraction_empty"
-                      })
-                      queue.pop(article["entry_id"], None)
-                      continue
-                  article["article_body"] = document.content[:100000]
-                  article["body_source"] = "article_page"
-                  article["body_status"] = "available"
-                  article["content_fetched"] = True
-                  article["body_fetched_at"] = document.fetched_at
-                  article["canonical_url"] = document.canonical_url
-                  article["body_sha256"] = document.content_sha256
-                  article["body_extractor_version"] = document.extractor_version
-                  body_fetched += 1
-                  page_body_records.append(article)
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": "available", "source": "article_page",
-                      "characters": len(article["article_body"])
-                  })
-                  queue.pop(article["entry_id"], None)
-              except AcquisitionDeferred:
-                  article["body_status"] = "request_deferred_by_domain_policy"
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": "request_deferred_by_domain_policy"
-                  })
-                  body_deferred += 1
-              except HTTPStatusError as exc:
-                  status = "access_restricted" if exc.status_code in (401, 403) else (
-                      "not_found" if exc.status_code == 404 else "http_error"
-                  )
-                  article["body_status"] = status
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": status, "http_status": exc.status_code
-                  })
-                  if status in ("access_restricted", "not_found"):
-                      queue.pop(article["entry_id"], None)
-              except (HTTPTransportError, OSError, ValueError) as exc:
-                  article["body_status"] = "fetch_error_deferred"
-                  body_status_records.append({
-                      "entry_id": article["entry_id"], "url": article_url,
-                      "status": "fetch_error_deferred", "error": str(exc)[:300]
-                  })
-                  body_deferred += 1
-
-          # Keep pending items across hourly runs; never discard temporary deferrals.
-          queue_file.write_text(
-              "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in queue.values()),
-              encoding="utf-8",
-          )
-          robots_file.write_text(
-              json.dumps(robots_cache, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-              encoding="utf-8",
-          )
+          body_from_rss = sum(1 for item in fresh if item.get("article_body"))
 
           safe_items = fresh
           fresh_ids = {item["entry_id"] for item in safe_items}
           article_bodies = [item for item in safe_items if item.get("article_body")]
-          article_bodies.extend(
-              item for item in page_body_records
-              if item["entry_id"] not in fresh_ids and item.get("article_body")
-          )
           body_from_rss = sum(1 for item in article_bodies if item.get("body_source") == "rss_content")
           body_from_pages = sum(1 for item in article_bodies if item.get("body_source") == "article_page")
 
@@ -431,6 +248,9 @@ jobs:
               "validated_feeds_available": sum(len(values) for values in by_host.values()),
               "publisher_domains_total": len(hosts),
               "publisher_domains_selected": selected_hosts,
+              "eligible_publisher_domains": len(eligible_by_host),
+              "ineligible_domains": ineligible_domains,
+              "ineligible_domains_count": len(ineligible_domains),
               "selected_feeds": [feed["name"] for feed in selected],
               "feed_counts": counts,
               "feed_outcomes": outcomes,
@@ -439,10 +259,10 @@ jobs:
               "deduplicated_entries": len(items) - len(safe_items),
               "article_bodies_available": len(article_bodies),
               "article_bodies_from_rss": body_from_rss,
-              "article_bodies_fetched_from_pages": body_from_pages,
+              "article_bodies_fetched_from_pages": 0,
               "article_bodies_pending": sum(1 for item in safe_items if not item.get("article_body")),
-              "article_body_page_fetch_attempts": body_attempts,
-              "article_body_page_fetch_deferred": body_deferred,
+              "article_body_page_fetch_attempts": 0,
+              "article_body_page_fetch_deferred": 0,
               "article_body_queue_remaining": len(queue),
           }
           (run_dir / "feed_status.json").write_text(
@@ -456,7 +276,7 @@ jobs:
               encoding="utf-8",
           )
 
-          next_host_cursor = (start + len(selected_hosts)) % len(hosts) if counts["success"] > 0 else start
+          next_host_cursor = (hosts.index(selected_hosts[-1]) + 1) % len(hosts) if selected_hosts else start
           rotation_file.write_text(json.dumps({
               "host_cursor": next_host_cursor,
               "feed_rotation": next_feed_rotation,
@@ -487,7 +307,7 @@ jobs:
           rows.sort(key=lambda row: (row["date"], int(row["run_id"]), row["attempt"]), reverse=True)
           lines = [
               "# RSS/Atom collection history", "",
-              "Append-only run index. Each linked directory contains collected entry records, available article bodies, body-fetch outcomes and a run summary.", "",
+              "Append-only run index. Each linked directory contains discovered entry records, RSS-embedded article bodies, pending acquisition statuses and a run summary.", "",
               "| Date (UTC) | Run | Attempt | Feeds (ok/deferred/failed) | Fetched | New | Bodies | Report |",
               "|---|---:|---:|---:|---:|---:|---:|---|",
           ]
@@ -504,6 +324,7 @@ jobs:
           success_count = counts["success"]
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"success_feeds={success_count}\n")
+              output.write(f"eligible_feeds={len(selected)}\n")
               output.write(f"deferred_feeds={counts['deferred']}\n")
               output.write(f"failed_feeds={counts['failed']}\n")
               output.write(f"new_entries={len(safe_items)}\n")
@@ -524,7 +345,7 @@ jobs:
           PY
 
       - name: Export reports and persistent state through GitHub API
-        if: always() && steps.private_data.outcome == 'success'
+        if: success() && steps.collect.outcome == 'success' && steps.private_data.outcome == 'success'
         env:
           DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
           RUN_ID: ${{ github.run_id }}
@@ -615,9 +436,14 @@ jobs:
         if: always() && steps.collect.outcome == 'success'
         env:
           SUCCESS_FEEDS: ${{ steps.collect.outputs.success_feeds || '0' }}
+          ELIGIBLE_FEEDS: ${{ steps.collect.outputs.eligible_feeds || '0' }}
           DEFERRED_FEEDS: ${{ steps.collect.outputs.deferred_feeds || '0' }}
           FAILED_FEEDS: ${{ steps.collect.outputs.failed_feeds || '0' }}
         run: |
+          if [ "$ELIGIBLE_FEEDS" -lt 1 ]; then
+            echo "No feeds are currently eligible under the persisted domain request policy. No publisher requests were made."
+            exit 0
+          fi
           if [ "$SUCCESS_FEEDS" -lt 1 ] && [ "$FAILED_FEEDS" -gt 0 ]; then
             echo "::error::No feed succeeded and one or more feeds failed. Review the archived private run report."
             exit 1
@@ -630,4 +456,4 @@ jobs:
             echo "::error::No feed succeeded. Review the archived private run report and collector logs."
             exit 1
           fi
-          echo "RSS/Atom and article-body collection completed; results and persistent state were exported to the private repository."
+          echo "RSS/Atom discovery completed; results and persistent state were exported to the private repository."

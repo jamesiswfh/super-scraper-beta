@@ -156,6 +156,52 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(item["author"], "Author")
         self.assertTrue(item["entry_id"])
 
+
+    def test_rss_captures_extended_metadata_and_raw_entry(self):
+        rss = b"""<?xml version="1.0"?>
+        <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+        <title>Metadata Feed</title><description>Feed description</description><language>en-gb</language>
+        <item><title>Metadata story</title><link>https://publisher.example/story</link>
+        <guid isPermaLink="false">urn:story:123</guid><category domain="https://publisher.example/topics">Web3</category>
+        <enclosure url="https://publisher.example/audio.mp3" type="audio/mpeg" length="1234"/>
+        <media:thumbnail url="https://publisher.example/thumb.jpg" width="640" height="360"/>
+        <description>Summary</description></item></channel></rss>"""
+        response = {"requested_url":"https://publisher.example/feed","final_url":"https://publisher.example/rss",
+                    "http_status":200,"headers":{"etag":'"abc"'}}
+        def fake_get(*args, **kwargs):
+            kwargs["response_metadata"].update(response)
+            return rss, "https://publisher.example/rss"
+        with patch("sssbot.rss._get_bytes", side_effect=fake_get):
+            item = collect_feed({"name":"Metadata","url":"https://publisher.example/feed"}, {})[0]
+        self.assertEqual(item["configured_feed_url"], "https://publisher.example/feed")
+        self.assertEqual(item["metadata"]["identity"]["guid"], "urn:story:123")
+        self.assertTrue(item["raw_entry"])
+        self.assertEqual(item["categories"][0]["term"], "Web3")
+        self.assertEqual(item["enclosures"][0]["type"], "audio/mpeg")
+        self.assertIn("media_thumbnail", item["media"])
+        self.assertEqual(item["feed_http_response"]["headers"]["etag"], '"abc"')
+        self.assertEqual(item["feed_metadata"]["language"], "en-gb")
+
+    def test_feed_http_response_metadata_is_captured(self):
+        response = MagicMock()
+        response.body=b"<rss/>"; response.url="https://example.com/feed"
+        response.requested_url="https://example.com/feed"; response.status_code=200
+        response.headers={"etag":'"v1"',"content-type":"application/rss+xml"}; response.from_cache=False
+        transport=MagicMock(); transport.__enter__.return_value=transport; transport.get.return_value=response
+        metadata={}
+        with patch("sssbot.rss._validate_url"), patch("sssbot.rss.DomainManager"), patch("sssbot.rss.HTTPXTransport", return_value=transport):
+            _get_bytes("https://example.com/feed",timeout=5,max_bytes=1000,max_redirects=1,require_https=True,response_metadata=metadata)
+        self.assertEqual(metadata["headers"]["etag"], '"v1"')
+        self.assertEqual(metadata["http_status"], 200)
+
+    def test_disabled_feed_is_not_collected(self):
+        config={"defaults":{},"feeds":[{"name":"Disabled","url":"https://example.com/rss","enabled":False}]}
+        with patch("sssbot.rss.collect_feed") as collector:
+            items,outcomes=collect_feed_results(config)
+        self.assertEqual(items,[])
+        self.assertEqual(outcomes[0]["status"],"disabled")
+        collector.assert_not_called()
+
     def test_example_config_is_valid_json(self):
         config_path = Path(__file__).parents[1] / "feeds.example.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))

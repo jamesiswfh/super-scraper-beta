@@ -142,6 +142,37 @@ class DomainManager:
             raise ValueError("Invalid per-domain request policy")
         return interval, hourly
 
+    def can_request(self, url: str, *, overrides: dict[str, Any] | None = None,
+                    now: float | None = None) -> tuple[bool, str]:
+        """Read-only preflight matching reserve() without consuming a request slot."""
+        domain = self.domain_for(url)
+        current = time.time() if now is None else now
+        interval, hourly = self._effective_policy(overrides)
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM sssbot_domains WHERE domain=?", (domain,)
+            ).fetchone()
+            if row is None:
+                return True, "permitted"
+            if row["status"] in ("access_restricted", "auth_required", "disabled"):
+                return False, f"domain status is {row['status']}"
+            if row["blocked_until"] and row["blocked_until"] > current:
+                return False, f"cooldown active for {int(row['blocked_until'] - current)} seconds"
+            if row["in_flight_until"] and row["in_flight_until"] > current:
+                return False, "another request is already in flight"
+            last = row["last_request_at"]
+            if last is not None and current - float(last) < interval:
+                wait = max(1, math.ceil(interval - (current - float(last))))
+                return False, f"minimum request interval; retry in {wait} seconds"
+            count = db.execute(
+                "SELECT COUNT(*) FROM sssbot_domain_events "
+                "WHERE domain=? AND event_type='request_started' AND occurred_at>?",
+                (domain, current - 3600),
+            ).fetchone()[0]
+            if int(count) >= hourly:
+                return False, "hourly request budget exhausted"
+        return True, "permitted"
+
     def reserve(self, url: str, *, overrides: dict[str, Any] | None = None,
                 now: float | None = None) -> tuple[bool, str]:
         """Atomically reserve one request slot or return a human-readable reason."""
