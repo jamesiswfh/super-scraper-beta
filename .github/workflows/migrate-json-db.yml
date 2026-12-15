@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Check out public orchestration repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Check private data repository credential
         env:
