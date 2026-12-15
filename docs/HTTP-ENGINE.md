@@ -20,7 +20,7 @@ Both transports share the SSSBOT `DomainManager`, URL checks, redirect validatio
 - ETag and Last-Modified validators are used for cached GET responses; 304 reuses the stored body.
 - No automatic retries are performed by the transport. The Domain Manager controls cooldown/backoff.
 
-DNS is checked before each request but is not yet pinned to the socket connection. DNS rebinding therefore remains a residual risk until the DNS resolver is integrated with both HTTPX connection paths. Do not expose this transport through a public API or run it against untrusted URL input until destination-IP restrictions are enforced at connection time. Application-level DNS validation alone is not an adequate SSRF boundary. Robots.txt and publisher terms still require separate review; public accessibility is not permission.
+DNS A and AAAA answers are validated before each hop and the actual TCP connection is pinned to one of those vetted addresses in both HTTPX paths. The original hostname is retained for TLS SNI, certificate verification and the HTTP Host header. Each redirect is independently resolved and pinned. Connections are not pooled across requests, avoiding reuse beyond the validated DNS decision. The HTTPX/httpcore network-backend integration uses a private HTTPX pool hook and should be covered by CI when HTTPX/httpcore are upgraded. Robots.txt and publisher terms still require separate review; public accessibility is not permission.
 
 ## Install
 
