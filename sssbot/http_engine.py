@@ -152,7 +152,7 @@ class _SyncBase:
         if method not in ("GET","HEAD"): raise ValueError("Only GET and HEAD are supported")
         original = validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
-            target = target = self.c.reserve(current, redirect=hop > 0); response=None
+            target = self.c.reserve(current, redirect=hop > 0); response=None
             try:
                 response=send(method,current,self.c.headers(original,method),target)
                 status=int(response.status_code); headers={str(k).lower():str(v) for k,v in response.headers.items()}
