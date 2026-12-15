@@ -1,5 +1,5 @@
 feedparser>=6.0.11,<7
-httpx[http2]>=0.29,<0.30
+httpx[http2]>=0.29,<0.30\nhttpcore==1.0.9
 selectolax>=0.3.21,<1
 lxml>=5.2,<7
 trafilatura>=1.12,<3
