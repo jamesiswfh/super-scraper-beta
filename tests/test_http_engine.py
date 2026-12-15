@@ -2,10 +2,10 @@ import ipaddress
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
 from sssbot.dns_resolver import ResolvedTarget
-from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, validate_public_url
+from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, _PinnedSyncBackend, _PinnedAsyncBackend, validate_public_url
 
 class _FakeDNSResolver:
     def resolve(self, hostname, port):
@@ -43,6 +43,38 @@ class URLTests(unittest.TestCase):
     def test_mixed_public_private_dns_rejected(self):
         with self.assertRaises(UnsafeURL):
             validate_public_url("https://mixed.example", resolver=_FakeDNSResolver())
+
+class PinnedBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.target = ResolvedTarget(
+            "example.com", 443, ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"), 9999999999
+        )
+
+    def test_sync_backend_connects_to_validated_ip_not_hostname(self):
+        backend = _PinnedSyncBackend(self.target)
+        backend._backend.connect_tcp = MagicMock(return_value=object())
+        backend.connect_tcp("EXAMPLE.COM.", 443)
+        backend._backend.connect_tcp.assert_called_once_with(
+            "93.184.216.34", 443, None, None, None
+        )
+
+    def test_sync_backend_rejects_unexpected_origin(self):
+        import httpcore
+        backend = _PinnedSyncBackend(self.target)
+        with self.assertRaises(httpcore.ConnectError):
+            backend.connect_tcp("attacker.example", 443)
+
+    def test_async_backend_connects_to_validated_ip_not_hostname(self):
+        import asyncio
+        async def run():
+            backend = _PinnedAsyncBackend(self.target)
+            backend._backend.connect_tcp = AsyncMock(return_value=object())
+            await backend.connect_tcp("example.com", 443)
+            backend._backend.connect_tcp.assert_awaited_once_with(
+                "93.184.216.34", 443, None, None, None
+            )
+        asyncio.run(run())
+
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
