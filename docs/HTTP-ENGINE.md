@@ -1,13 +1,11 @@
 # SSSBOT HTTP Engine
 
-The HTTP engine provides three interchangeable transports for permitted web acquisition:
+The HTTP engine provides two interchangeable transports for permitted web acquisition:
 
-- `RequestsTransport`: synchronous jobs and compatibility.
 - `HTTPXTransport`: synchronous HTTPX with connection pooling and optional HTTP/2.
-- `AsyncHTTPXTransport`: asynchronous HTTPX.
-- `AiohttpTransport`: asynchronous crawling with configurable connection limits.
+- `AsyncHTTPXTransport`: asynchronous HTTPX for concurrent acquisition.
 
-All transports share the SSSBOT `DomainManager`, URL checks, redirect validation, response limits and conditional cache. They return an `HTTPResult`; they do not parse, classify or interpret page content.
+Both transports share the SSSBOT `DomainManager`, URL checks, redirect validation, response limits and conditional cache. They return an `HTTPResult`; they do not parse, classify or interpret page content.
 
 ## Safety
 
@@ -22,7 +20,7 @@ All transports share the SSSBOT `DomainManager`, URL checks, redirect validation
 - ETag and Last-Modified validators are used for cached GET responses; 304 reuses the stored body.
 - No automatic retries are performed by the transport. The Domain Manager controls cooldown/backoff.
 
-DNS is checked before each request but is not pinned to the socket connection. DNS rebinding therefore remains a residual risk in this release. Do not expose this transport through a public API or run it against untrusted URL input until the deployment enforces destination-IP restrictions at connection time (for example, through a controlled egress proxy/firewall that blocks loopback, private, link-local, multicast and reserved ranges). Application-level DNS validation alone is not an adequate SSRF boundary. Robots.txt and publisher terms still require separate review; public accessibility is not permission.
+DNS is checked before each request but is not yet pinned to the socket connection. DNS rebinding therefore remains a residual risk until the DNS resolver is integrated with both HTTPX connection paths. Do not expose this transport through a public API or run it against untrusted URL input until destination-IP restrictions are enforced at connection time. Application-level DNS validation alone is not an adequate SSRF boundary. Robots.txt and publisher terms still require separate review; public accessibility is not permission.
 
 ## Install
 
@@ -34,28 +32,20 @@ pip install -r requirements.txt
 
 ```python
 from sssbot.domain_manager import DomainManager
-from sssbot.http_engine import HTTPXTransport, RequestsTransport
+from sssbot.http_engine import HTTPXTransport
 
 manager = DomainManager(".sssbot_rss_state.sqlite")
 with HTTPXTransport(manager, http2=True) as http:
     result = http.get("https://example.com/")
     print(result.status_code, result.url, result.text[:500])
-
-with RequestsTransport(manager) as http:
-    # Use this instead of the HTTPX example above, not immediately after it:
-    # the shared Domain Manager still enforces per-domain request budgets.
-    result = http.get("https://another-example.net/")
 ```
 
 ## Asynchronous use
 
 ```python
-from sssbot.http_engine import AsyncHTTPXTransport, AiohttpTransport
+from sssbot.http_engine import AsyncHTTPXTransport
 
 async with AsyncHTTPXTransport(manager, http2=True) as http:
-    result = await http.get("https://example.com/")
-
-async with AiohttpTransport(manager, max_connections=50, max_connections_per_host=2) as http:
     result = await http.get("https://example.com/")
 ```
 
@@ -70,7 +60,6 @@ Connection-pool limits do not replace Domain Manager request budgets and in-flig
 | Maximum body | 10 MiB |
 | Maximum redirects | 5 |
 | HTTPX connections / keep-alive | 30 / 10 |
-| aiohttp connections / per host | 50 / 2 |
 | TLS verification | Enabled |
 | Proxy environment inheritance | Disabled |
 
