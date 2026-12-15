@@ -63,7 +63,7 @@ jobs:
 
       - name: Build JSON database and reconciliation report
         working-directory: private-data
-        run: python scripts/migrate_to_json_db.py
+        run: python scripts/migrate_to_json_db.py --force
 
       - name: Validate generated JSON files
         working-directory: private-data
@@ -112,19 +112,22 @@ jobs:
               path = Path(filename)
               url = f"{api}/{filename}"
               check = urllib.request.Request(url + "?ref=main", headers=headers)
+              sha = None
               try:
                   with urllib.request.urlopen(check) as response:
                       existing = json.load(response)
-                  raise SystemExit(f"Refusing to overwrite existing {filename} (sha {existing.get('sha')})")
+                  sha = existing.get("sha")
               except urllib.error.HTTPError as exc:
                   if exc.code != 404:
                       raise
 
               payload = {
-                  "message": f"Add {filename} from legacy-store migration",
+                  "message": f"Refresh {filename} from legacy-store migration",
                   "content": base64.b64encode(path.read_bytes()).decode("ascii"),
                   "branch": "main",
               }
+              if sha:
+                  payload["sha"] = sha
               request = urllib.request.Request(
                   url,
                   data=json.dumps(payload).encode("utf-8"),
