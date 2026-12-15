@@ -2,7 +2,7 @@
 
 The HTTP engine provides two interchangeable transports for permitted web acquisition:
 
-- `HTTPXTransport`: synchronous HTTPX with connection pooling and optional HTTP/2.
+- `HTTPXTransport`: synchronous HTTPX with per-request DNS-pinned connections and optional HTTP/2.
 - `AsyncHTTPXTransport`: asynchronous HTTPX for concurrent acquisition.
 
 Both transports share the SSSBOT `DomainManager`, URL checks, redirect validation, response limits and conditional cache. They return an `HTTPResult`; they do not parse, classify or interpret page content.
@@ -49,7 +49,7 @@ async with AsyncHTTPXTransport(manager, http2=True) as http:
     result = await http.get("https://example.com/")
 ```
 
-Connection-pool limits do not replace Domain Manager request budgets and in-flight leases. Use one long-lived transport per worker/application lifecycle.
+The engine creates and closes a dedicated HTTPX client for each request hop, so connections are not reused across DNS decisions. Keep the SSSBOT transport object long-lived where practical; the Domain Manager remains responsible for request budgets, cooldowns and in-flight leases.
 
 ## Defaults
 
@@ -59,7 +59,7 @@ Connection-pool limits do not replace Domain Manager request budgets and in-flig
 | Total/read timeout | 20 seconds |
 | Maximum body | 10 MiB |
 | Maximum redirects | 5 |
-| HTTPX connections / keep-alive | 30 / 10 |
+| HTTPX connections / keep-alive | 1 / 0 per request hop |
 | TLS verification | Enabled |
 | Proxy environment inheritance | Disabled |
 
