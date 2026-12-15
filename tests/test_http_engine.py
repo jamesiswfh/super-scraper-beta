@@ -1,6 +1,9 @@
 import ipaddress
 import tempfile
 import unittest
+import ssl
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -119,12 +122,32 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
             pass
 
     def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cert_path = str(Path(self.tmp.name) / "server.crt")
+        key_path = str(Path(self.tmp.name) / "server.key")
+        if not shutil.which("openssl"):
+            self.skipTest("OpenSSL is required for the local TLS integration test")
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256",
+            "-nodes", "-keyout", key_path, "-out", self.cert_path,
+            "-days", "2", "-subj", "/CN=example.test",
+            "-addext", "subjectAltName=DNS:example.test",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign",
+            "-addext", "extendedKeyUsage=serverAuth",
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.Handler)
+        server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_context.load_cert_chain(self.cert_path, key_path)
+        def record_sni(_ssl_socket, server_name, _context):
+            self.Handler.observed_sni = server_name
+        server_context.set_servername_callback(record_sni)
+        self.server.socket = server_context.wrap_socket(self.server.socket, server_side=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.port = self.server.server_address[1]
         self.Handler.observed_host = None
-        self.tmp = tempfile.TemporaryDirectory()
+        self.Handler.observed_sni = None
         self.manager = DomainManager(str(Path(self.tmp.name) / "state.sqlite"),
                                      {"minimum_interval_seconds": 0, "maximum_requests_per_hour": 10})
         self.target = ResolvedTarget("example.test", self.port, ("93.184.216.34",), 9999999999)
@@ -143,14 +166,17 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
             seen.append((host, port))
             return original(backend, "127.0.0.1", port, timeout, local_address, socket_options)
         transport = HTTPXTransport(self.manager, http2=False, require_https=False)
-        with patch.object(httpcore.SyncBackend, "connect_tcp", mapped_connect):
-            response = transport._send("GET", f"http://example.test:{self.port}/probe", {}, self.target)
+        with patch.object(httpcore.SyncBackend, "connect_tcp", mapped_connect), \
+             patch("httpx._config.create_ssl_context",
+                   side_effect=lambda *a, **k: ssl.create_default_context(cafile=self.cert_path)):
+            response = transport._send("GET", f"https://example.test:{self.port}/probe", {}, self.target)
             try:
                 self.assertEqual(response.read(), b"pool-integration-ok")
             finally:
                 transport._close(response)
         self.assertEqual(seen, [("93.184.216.34", self.port)])
         self.assertEqual(self.Handler.observed_host, f"example.test:{self.port}")
+        self.assertEqual(self.Handler.observed_sni, "example.test")
 
     def test_async_httpx_pool_uses_pinned_backend_and_preserves_host(self):
         import asyncio
@@ -171,6 +197,7 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(seen, [("93.184.216.34", self.port)])
         self.assertEqual(self.Handler.observed_host, f"example.test:{self.port}")
+        self.assertEqual(self.Handler.observed_sni, "example.test")
 
 
 class ControllerTests(unittest.TestCase):
