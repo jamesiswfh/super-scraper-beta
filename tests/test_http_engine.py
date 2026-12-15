@@ -2,10 +2,12 @@ import ipaddress
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
 from sssbot.dns_resolver import ResolvedTarget
-from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, _PinnedSyncBackend, _PinnedAsyncBackend, validate_public_url
+from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, _PinnedSyncBackend, _PinnedAsyncBackend, HTTPXTransport, AsyncHTTPXTransport, validate_public_url
 
 class _FakeDNSResolver:
     def resolve(self, hostname, port):
@@ -74,6 +76,101 @@ class PinnedBackendTests(unittest.TestCase):
                 "93.184.216.34", 443, None, None, None
             )
         asyncio.run(run())
+
+
+class InjectedResolverSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.manager = DomainManager(str(Path(self.tmp.name) / "state.sqlite"),
+                                     {"minimum_interval_seconds": 0, "maximum_requests_per_hour": 10})
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_custom_resolver_private_address_rejected_before_reservation(self):
+        class MaliciousResolver:
+            def resolve(self, hostname, port):
+                return ResolvedTarget(hostname, port, ("127.0.0.1",), 9999999999)
+        controller = _Controller(self.manager, dns_resolver=MaliciousResolver())
+        with self.assertRaises(UnsafeURL):
+            controller.reserve("https://example.com/")
+        self.assertEqual(self.manager.domain_for("https://example.com/"), "example.com")
+        self.assertFalse(self.manager.get_cache("https://example.com/"))
+
+    def test_custom_resolver_wrong_hostname_or_port_rejected(self):
+        class WrongTargetResolver:
+            def resolve(self, hostname, port):
+                return ResolvedTarget("attacker.example", port, ("93.184.216.34",), 9999999999)
+        controller = _Controller(self.manager, dns_resolver=WrongTargetResolver())
+        with self.assertRaises(UnsafeURL):
+            controller.reserve("https://example.com/")
+
+
+class HTTPXPoolIntegrationTests(unittest.TestCase):
+    class Handler(BaseHTTPRequestHandler):
+        observed_host = None
+        def do_GET(self):
+            type(self).observed_host = self.headers.get("Host")
+            body = b"pool-integration-ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args):
+            pass
+
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_address[1]
+        self.Handler.observed_host = None
+        self.tmp = tempfile.TemporaryDirectory()
+        self.manager = DomainManager(str(Path(self.tmp.name) / "state.sqlite"),
+                                     {"minimum_interval_seconds": 0, "maximum_requests_per_hour": 10})
+        self.target = ResolvedTarget("example.test", self.port, ("93.184.216.34",), 9999999999)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self.tmp.cleanup()
+
+    def test_sync_httpx_pool_uses_pinned_backend_and_preserves_host(self):
+        import httpcore
+        original = httpcore.SyncBackend.connect_tcp
+        seen = []
+        def mapped_connect(backend, host, port, timeout=None, local_address=None, socket_options=None):
+            seen.append((host, port))
+            return original(backend, "127.0.0.1", port, timeout, local_address, socket_options)
+        transport = HTTPXTransport(self.manager, http2=False, require_https=False)
+        with patch.object(httpcore.SyncBackend, "connect_tcp", mapped_connect):
+            response = transport._send("GET", f"http://example.test:{self.port}/probe", {}, self.target)
+            try:
+                self.assertEqual(response.read(), b"pool-integration-ok")
+            finally:
+                transport._close(response)
+        self.assertEqual(seen, [("93.184.216.34", self.port)])
+        self.assertEqual(self.Handler.observed_host, f"example.test:{self.port}")
+
+    def test_async_httpx_pool_uses_pinned_backend_and_preserves_host(self):
+        import asyncio
+        import httpcore
+        original = httpcore.AnyIOBackend.connect_tcp
+        seen = []
+        async def mapped_connect(backend, host, port, timeout=None, local_address=None, socket_options=None):
+            seen.append((host, port))
+            return await original(backend, "127.0.0.1", port, timeout, local_address, socket_options)
+        async def run():
+            transport = AsyncHTTPXTransport(self.manager, http2=False, require_https=False)
+            with patch.object(httpcore.AnyIOBackend, "connect_tcp", mapped_connect):
+                response = await transport._send("GET", f"http://example.test:{self.port}/probe", {}, self.target)
+                try:
+                    self.assertEqual(await response.aread(), b"pool-integration-ok")
+                finally:
+                    await transport._close(response)
+        asyncio.run(run())
+        self.assertEqual(seen, [("93.184.216.34", self.port)])
+        self.assertEqual(self.Handler.observed_host, f"example.test:{self.port}")
 
 
 class ControllerTests(unittest.TestCase):
