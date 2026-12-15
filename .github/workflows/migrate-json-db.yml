@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Check private data repository credential
         env:
-          DATA_REPO_TOKEN: \${{ secrets.BOT_DATA_REPO_TOKEN }}
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
         run: |
           if [ -z "$DATA_REPO_TOKEN" ]; then
             echo "::error::Missing BOT_DATA_REPO_TOKEN."
@@ -30,12 +30,12 @@ jobs:
 
       - name: Download private data repository snapshot
         env:
-          DATA_REPO_TOKEN: \${{ secrets.BOT_DATA_REPO_TOKEN }}
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p private-data
           curl --fail --location --retry 3 --retry-delay 2 \
-            -H "Authorization: Bearer \${DATA_REPO_TOKEN}" \
+            -H "Authorization: Bearer ${DATA_REPO_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/jamesiswfh/scraper-data-beta/tarball/main" \
             | tar -xz --strip-components=1 -C private-data
@@ -84,7 +84,7 @@ jobs:
 
       - name: Commit JSON database and reconciliation report through GitHub API
         env:
-          DATA_REPO_TOKEN: \${{ secrets.BOT_DATA_REPO_TOKEN }}
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
         working-directory: private-data
         run: |
           python - <<'PY'
