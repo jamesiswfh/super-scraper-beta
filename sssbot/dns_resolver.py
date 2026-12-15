@@ -1,0 +1,159 @@
+"""DNS resolution and public-address policy for SSSBOT.
+
+This module deliberately separates address validation from connection pinning.
+Callers must use the returned addresses for the socket connection; resolving
+the hostname again in an HTTP client would reintroduce DNS-rebinding risk.
+"""
+from __future__ import annotations
+
+import ipaddress
+import threading
+import time
+from dataclasses import dataclass
+from typing import Iterable
+
+import dns.exception
+import dns.resolver
+
+
+class DNSResolutionError(RuntimeError):
+    """DNS lookup failed or returned no usable address."""
+
+
+class UnsafeAddress(DNSResolutionError):
+    """A hostname resolved to an address outside the public Internet."""
+
+
+@dataclass(frozen=True)
+class ResolvedTarget:
+    hostname: str
+    port: int
+    addresses: tuple[str, ...]
+    expires_at: float
+
+    @property
+    def ttl_remaining(self) -> float:
+        return max(0.0, self.expires_at - time.monotonic())
+
+
+class PublicDNSResolver:
+    """Resolve A/AAAA records and reject every non-global destination.
+
+    The default upstream is Cloudflare DNS. Set nameservers to another trusted
+    resolver or pass an explicitly configured dnspython Resolver. DNS answers
+    are cached only for the minimum TTL returned across A and AAAA records.
+    """
+
+    DEFAULT_NAMESERVERS = ("1.1.1.1", "1.0.0.1")
+
+    def __init__(
+        self,
+        *,
+        nameservers: Iterable[str] | None = None,
+        timeout: float = 2.0,
+        lifetime: float = 5.0,
+        max_cache_entries: int = 1024,
+        resolver: dns.resolver.Resolver | None = None,
+    ) -> None:
+        if timeout <= 0 or lifetime <= 0 or max_cache_entries < 1:
+            raise ValueError("Invalid DNS resolver limits")
+        self.timeout = float(timeout)
+        self.lifetime = float(lifetime)
+        self.max_cache_entries = int(max_cache_entries)
+        self._resolver = resolver or dns.resolver.Resolver(configure=False)
+        self._resolver.nameservers = list(nameservers or self.DEFAULT_NAMESERVERS)
+        self._resolver.timeout = self.timeout
+        self._resolver.lifetime = self.lifetime
+        self._cache: dict[tuple[str, int], ResolvedTarget] = {}
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def _normalise_hostname(hostname: str) -> str:
+        if not isinstance(hostname, str) or not hostname:
+            raise DNSResolutionError("A hostname is required")
+        try:
+            value = hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        except UnicodeError as exc:
+            raise DNSResolutionError("Invalid internationalised hostname") from exc
+        if not value or len(value) > 253:
+            raise DNSResolutionError("Invalid hostname length")
+        return value
+
+    @staticmethod
+    def _validate_addresses(addresses: Iterable[str]) -> tuple[str, ...]:
+        parsed = set()
+        for value in addresses:
+            try:
+                address = ipaddress.ip_address(value)
+            except ValueError as exc:
+                raise DNSResolutionError("DNS returned an invalid IP address") from exc
+            # is_global is intentionally stricter than merely excluding RFC1918.
+            # Reject the entire answer set if even one address is not globally routable.
+            if not address.is_global:
+                raise UnsafeAddress(f"DNS returned a non-public destination: {address}")
+            parsed.add(address)
+        if not parsed:
+            raise DNSResolutionError("Hostname returned no A or AAAA addresses")
+        return tuple(sorted((str(x) for x in parsed), key=lambda x: (":" in x, x)))
+
+    def resolve(self, hostname: str, port: int = 443) -> ResolvedTarget:
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise DNSResolutionError("Invalid destination port")
+        host = self._normalise_hostname(hostname)
+
+        # IP literals do not require DNS, but receive the same public-IP policy.
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            literal = None
+        if literal is not None:
+            addresses = self._validate_addresses((str(literal),))
+            return ResolvedTarget(host, port, addresses, float("inf"))
+
+        key = (host, port)
+        now = time.monotonic()
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached and cached.expires_at > now:
+                return cached
+            self._cache.pop(key, None)
+
+        answers: list[str] = []
+        ttls: list[int] = []
+        for record_type in ("A", "AAAA"):
+            try:
+                answer = self._resolver.resolve(
+                    host, record_type, lifetime=self.lifetime,
+                    search=False, raise_on_no_answer=False,
+                )
+            except dns.resolver.NXDOMAIN as exc:
+                raise DNSResolutionError("Hostname does not exist") from exc
+            except (dns.resolver.NoNameservers, dns.exception.Timeout) as exc:
+                raise DNSResolutionError("DNS resolution failed or timed out") from exc
+            except dns.resolver.NoAnswer:
+                continue
+            if answer.rrset is None:
+                continue
+            ttls.append(int(answer.rrset.ttl))
+            answers.extend(record.address for record in answer)
+
+        addresses = self._validate_addresses(answers)
+        ttl = max(0, min(ttls)) if ttls else 0
+        target = ResolvedTarget(host, port, addresses, time.monotonic() + ttl)
+        if ttl:
+            with self._lock:
+                if len(self._cache) >= self.max_cache_entries:
+                    # Drop expired entries first, then the earliest-expiring entry.
+                    self._cache = {
+                        k: v for k, v in self._cache.items()
+                        if v.expires_at > time.monotonic()
+                    }
+                    if len(self._cache) >= self.max_cache_entries:
+                        oldest = min(self._cache, key=lambda k: self._cache[k].expires_at)
+                        self._cache.pop(oldest, None)
+                self._cache[key] = target
+        return target
+
+    def clear_cache(self) -> None:
+        with self._lock:
+            self._cache.clear()
