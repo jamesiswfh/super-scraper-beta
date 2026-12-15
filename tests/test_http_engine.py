@@ -3,7 +3,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
+from sssbot.dns_resolver import ResolvedTarget
 from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, validate_public_url
+
+class _FakeDNSResolver:
+    def resolve(self, hostname, port):
+        if hostname == "mixed.example":
+            from sssbot.dns_resolver import UnsafeAddress
+            raise UnsafeAddress("private answer")
+        if hostname == "localhost" or hostname == "127.0.0.1":
+            from sssbot.dns_resolver import UnsafeAddress
+            raise UnsafeAddress("loopback")
+        return ResolvedTarget(hostname.lower().rstrip("."), port, ("93.184.216.34",), 9999999999)
+
 
 class URLTests(unittest.TestCase):
     def test_https_required(self):
@@ -13,17 +25,14 @@ class URLTests(unittest.TestCase):
     def test_nonstandard_port_rejected(self):
         with self.assertRaises(UnsafeURL): validate_public_url("https://example.com:8443")
     def test_localhost_rejected(self):
-        with self.assertRaises(UnsafeURL): validate_public_url("https://localhost")
+        with self.assertRaises(UnsafeURL): validate_public_url("https://localhost", resolver=_FakeDNSResolver())
     def test_private_ip_rejected(self):
-        with self.assertRaises(UnsafeURL): validate_public_url("https://127.0.0.1")
+        with self.assertRaises(UnsafeURL): validate_public_url("https://127.0.0.1", resolver=_FakeDNSResolver())
     def test_public_dns_and_fragment_normalisation(self):
-        records=[(2,1,6,"",("93.184.216.34",443))]
-        with patch("sssbot.http_engine.socket.getaddrinfo",return_value=records):
-            self.assertEqual(validate_public_url("https://example.com/a#x"),"https://example.com/a")
+        self.assertEqual(validate_public_url("https://example.com/a#x", resolver=_FakeDNSResolver()),"https://example.com/a")
     def test_mixed_public_private_dns_rejected(self):
-        records=[(2,1,6,"",("93.184.216.34",443)),(2,1,6,"",("10.0.0.1",443))]
-        with patch("sssbot.http_engine.socket.getaddrinfo",return_value=records):
-            with self.assertRaises(UnsafeURL): validate_public_url("https://example.com")
+        with self.assertRaises(UnsafeURL):
+            validate_public_url("https://mixed.example", resolver=_FakeDNSResolver())
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
@@ -31,17 +40,16 @@ class ControllerTests(unittest.TestCase):
         self.db=str(Path(self.tmp.name)/"state.sqlite")
         self.manager=DomainManager(self.db,{"minimum_interval_seconds":0,"maximum_requests_per_hour":10})
         self.policy={"minimum_interval_seconds":0,"maximum_requests_per_hour":10}
-        self.controller=_Controller(self.manager,max_bytes=10,domain_policy=self.policy)
+        self.controller=_Controller(self.manager,max_bytes=10,domain_policy=self.policy,dns_resolver=_FakeDNSResolver())
     def tearDown(self): self.tmp.cleanup()
     def test_minimum_interval_deferral_has_structured_local_cooldown(self):
         url = "https://example.com/interval"
         policy = {"minimum_interval_seconds": 60, "maximum_requests_per_hour": 10}
         self.manager.reserve(url, overrides=policy)
         self.manager.release(url)
-        controller = _Controller(self.manager, domain_policy=policy)
-        with patch("sssbot.http_engine.validate_public_url", return_value=url):
-            with self.assertRaises(AcquisitionDeferred) as caught:
-                controller.reserve(url)
+        controller = _Controller(self.manager, domain_policy=policy, dns_resolver=_FakeDNSResolver())
+        with self.assertRaises(AcquisitionDeferred) as caught:
+            controller.reserve(url)
         self.assertEqual(caught.exception.domain, "example.com")
         self.assertEqual(caught.exception.cooldown_source, "minimum_request_interval")
         self.assertGreaterEqual(caught.exception.cooldown_seconds, 1)
