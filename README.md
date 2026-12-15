@@ -13,7 +13,7 @@ The project is an acquisition and observation tool. It is not a trading system a
 ## Capabilities
 
 - RSS and Atom feed collection and validation.
-- Bounded HTTP acquisition through Requests, HTTPX and aiohttp adapters.
+- Bounded HTTP acquisition through synchronous and asynchronous HTTPX adapters.
 - HTML extraction, links, headings and structured metadata.
 - Brave Web Search-based publisher-domain discovery (optional).
 - Same-publisher link expansion.
