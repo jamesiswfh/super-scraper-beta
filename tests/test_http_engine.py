@@ -188,8 +188,10 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
             return await original(backend, "127.0.0.1", port, timeout, local_address, socket_options)
         async def run():
             transport = AsyncHTTPXTransport(self.manager, http2=False, require_https=False)
-            with patch.object(httpcore.AnyIOBackend, "connect_tcp", mapped_connect):
-                response = await transport._send("GET", f"http://example.test:{self.port}/probe", {}, self.target)
+            with patch.object(httpcore.AnyIOBackend, "connect_tcp", mapped_connect), \
+                 patch("httpx._config.create_ssl_context",
+                       side_effect=lambda *a, **k: ssl.create_default_context(cafile=self.cert_path)):
+                response = await transport._send("GET", f"https://example.test:{self.port}/probe", {}, self.target)
                 try:
                     self.assertEqual(await response.aread(), b"pool-integration-ok")
                 finally:
