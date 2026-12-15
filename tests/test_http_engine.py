@@ -1,3 +1,4 @@
+import ipaddress
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,15 @@ from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, validate_publ
 
 class _FakeDNSResolver:
     def resolve(self, hostname, port):
+        try:
+            literal = ipaddress.ip_address(hostname)
+        except ValueError:
+            literal = None
+        if literal is not None:
+            from sssbot.dns_resolver import UnsafeAddress
+            if not literal.is_global:
+                raise UnsafeAddress("non-public literal")
+            return ResolvedTarget(str(literal), port, (str(literal),), 9999999999)
         if hostname == "mixed.example":
             from sssbot.dns_resolver import UnsafeAddress
             raise UnsafeAddress("private answer")
