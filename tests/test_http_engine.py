@@ -167,7 +167,7 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
             return original(backend, "127.0.0.1", port, timeout, local_address, socket_options)
         transport = HTTPXTransport(self.manager, http2=False, require_https=False)
         with patch.object(httpcore.SyncBackend, "connect_tcp", mapped_connect), \
-             patch("httpx._config.create_ssl_context",
+             patch("httpx._transports.default.create_ssl_context",
                    side_effect=lambda *a, **k: ssl.create_default_context(cafile=self.cert_path)):
             response = transport._send("GET", f"https://example.test:{self.port}/probe", {}, self.target)
             try:
@@ -189,7 +189,7 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
         async def run():
             transport = AsyncHTTPXTransport(self.manager, http2=False, require_https=False)
             with patch.object(httpcore.AnyIOBackend, "connect_tcp", mapped_connect), \
-                 patch("httpx._config.create_ssl_context",
+                 patch("httpx._transports.default.create_ssl_context",
                        side_effect=lambda *a, **k: ssl.create_default_context(cafile=self.cert_path)):
                 response = await transport._send("GET", f"https://example.test:{self.port}/probe", {}, self.target)
                 try:
