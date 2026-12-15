@@ -17,6 +17,7 @@ dependencies = [
   "lxml>=5.2,<7",
   "trafilatura>=1.12,<3",
   "extruct>=0.17,<1",
+  "dnspython>=2.6,<3",
 ]
 
 [project.scripts]
