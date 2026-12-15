@@ -1,7 +1,7 @@
 """Safe, policy-governed HTTP transports for SSSBOT."""
 from __future__ import annotations
-import ipaddress, re
-from .dns_resolver import PublicDNSResolver, DNSResolutionError, ResolvedTarget
+import re
+from .dns_resolver import PublicDNSResolver, DNSResolutionError
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -193,7 +193,7 @@ class _PinnedSyncBackend:
         self._target = target
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         import httpcore
-        if host.lower().rstrip(".") != self._target.hostname or port != self._target.port:
+        if host.encode("idna").decode("ascii").lower().rstrip(".") != self._target.hostname or port != self._target.port:
             raise httpcore.ConnectError("Connection target differs from validated DNS target")
         last_error = None
         for address in self._target.addresses:
@@ -282,7 +282,7 @@ class _AsyncBase:
         if method not in ("GET","HEAD"): raise ValueError("Only GET and HEAD are supported")
         original=validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
-            self.c.reserve(current, redirect=hop > 0); response=None
+            target = self.c.reserve(current, redirect=hop > 0); response=None
             try:
                 response=await send(method,current,self.c.headers(original,method),target)
                 status=int(response.status); headers={str(k).lower():str(v) for k,v in response.headers.items()}
