@@ -1,4 +1,5 @@
 name: Build private JSON database snapshot
+# Stage-one migration only; collector workflows remain unchanged.
 
 on:
   push:
