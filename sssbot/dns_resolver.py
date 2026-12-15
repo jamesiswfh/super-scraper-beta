@@ -1,8 +1,7 @@
 """DNS resolution and public-address policy for SSSBOT.
 
-This module deliberately separates address validation from connection pinning.
-Callers must use the returned addresses for the socket connection; resolving
-the hostname again in an HTTP client would reintroduce DNS-rebinding risk.
+The resolver returns vetted addresses for the HTTP engine to pin at socket
+connection time. The URL hostname remains in use for TLS SNI and Host headers.
 """
 from __future__ import annotations
 
@@ -61,7 +60,10 @@ class PublicDNSResolver:
         self.lifetime = float(lifetime)
         self.max_cache_entries = int(max_cache_entries)
         self._resolver = resolver or dns.resolver.Resolver(configure=False)
-        self._resolver.nameservers = list(nameservers or self.DEFAULT_NAMESERVERS)
+        if resolver is None:
+            self._resolver.nameservers = list(nameservers or self.DEFAULT_NAMESERVERS)
+        elif nameservers is not None:
+            self._resolver.nameservers = list(nameservers)
         self._resolver.timeout = self.timeout
         self._resolver.lifetime = self.lifetime
         self._cache: dict[tuple[str, int], ResolvedTarget] = {}
