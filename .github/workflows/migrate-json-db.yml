@@ -1,3 +1,4 @@
+# Reconciliation reports distinguish archived pending work from the current queue file.
 # Migration snapshot includes archived entry metadata, body payloads and body-status history.
 # Includes the archived RSS entry payloads and embedded bodies as part of the one-time snapshot.
 # Stage-one migration workflow; source files are read-only until JSON validation succeeds.
