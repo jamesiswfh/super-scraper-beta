@@ -99,7 +99,15 @@ class _Controller:
         port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
         try:
             target = self.dns_resolver.resolve(host, port)
-        except DNSResolutionError as exc:
+            expected_host = PublicDNSResolver._normalise_hostname(host)
+            if target.hostname != expected_host or target.port != port:
+                raise DNSResolutionError("DNS resolver returned a target for a different hostname or port")
+            # Do not trust injected/custom resolvers to enforce the destination policy.
+            # Revalidate every address immediately before reserving and connecting.
+            addresses = PublicDNSResolver.validate_public_addresses(target.addresses)
+            if addresses != target.addresses:
+                target = type(target)(expected_host, port, addresses, target.expires_at)
+        except (DNSResolutionError, AttributeError, TypeError) as exc:
             raise UnsafeURL(f"Unsafe or unresolvable destination: {exc}") from exc
         if redirect:
             ok, reason = self.manager.reserve_redirect(url, overrides=self.domain_policy)
