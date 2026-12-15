@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock
 
 import dns.resolver
 
@@ -10,13 +10,13 @@ from sssbot.dns_resolver import (
 
 class DNSResolverTests(unittest.TestCase):
     def make_resolver(self, answers):
-        fake = Mock()
+        fake = MagicMock()
         def resolve(host, record_type, **kwargs):
             value = answers.get(record_type)
             if isinstance(value, Exception):
                 raise value
             if value is None:
-                answer = Mock()
+                answer = MagicMock()
                 answer.rrset = None
                 return answer
             answer = Mock()
