@@ -1,6 +1,7 @@
 """Safe, policy-governed HTTP transports for SSSBOT."""
 from __future__ import annotations
-import ipaddress, re, socket
+import ipaddress, re
+from .dns_resolver import PublicDNSResolver, DNSResolutionError, ResolvedTarget
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -32,34 +33,50 @@ class HTTPResult:
         try: return self.body.decode(charset, errors="replace")
         except LookupError: return self.body.decode("utf-8", errors="replace")
 
-def validate_public_url(url: str, *, require_https: bool = True) -> str:
-    if not isinstance(url, str) or len(url) > 2048: raise UnsafeURL("Invalid or oversized URL")
+_DEFAULT_DNS_RESOLVER = PublicDNSResolver()
+
+def validate_public_url(
+    url: str, *, require_https: bool = True,
+    resolver: PublicDNSResolver | None = None, resolve: bool = True,
+) -> str:
+    """Validate URL syntax and, by default, resolve/reject non-public destinations."""
+    if not isinstance(url, str) or len(url) > 2048:
+        raise UnsafeURL("Invalid or oversized URL")
     try:
-        parsed = urlsplit(url); port = parsed.port
-    except ValueError as exc: raise UnsafeURL(f"Malformed URL: {exc}") from exc
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise UnsafeURL(f"Malformed URL: {exc}") from exc
+    scheme = parsed.scheme.lower()
     schemes = {"https"} if require_https else {"https", "http"}
-    if parsed.scheme.lower() not in schemes: raise UnsafeURL("URL scheme is not permitted")
-    if not parsed.hostname or parsed.username or parsed.password: raise UnsafeURL("Hostname required; URL credentials forbidden")
-    if port not in (None, 80, 443): raise UnsafeURL("Non-standard ports are blocked")
+    if scheme not in schemes:
+        raise UnsafeURL("URL scheme is not permitted")
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise UnsafeURL("Hostname required; URL credentials forbidden")
+    if port not in (None, 80, 443):
+        raise UnsafeURL("Non-standard ports are blocked")
     host = parsed.hostname.rstrip(".").lower()
-    if host == "localhost" or host.endswith(".localhost"): raise UnsafeURL("Local hostnames are blocked")
-    try: addresses = {ipaddress.ip_address(host)}
-    except ValueError:
+    if host == "localhost" or host.endswith(".localhost"):
+        raise UnsafeURL("Local hostnames are blocked")
+    normalised = urlunsplit((scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
+    if resolve:
         try:
-            records = socket.getaddrinfo(host, port or (443 if parsed.scheme.lower()=="https" else 80), type=socket.SOCK_STREAM)
-            addresses = {ipaddress.ip_address(record[4][0]) for record in records}
-        except OSError as exc: raise UnsafeURL(f"Hostname resolution failed: {exc}") from exc
-    if not addresses or any(not ip.is_global for ip in addresses): raise UnsafeURL("Non-public or reserved destination rejected")
-    return urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", parsed.query, ""))
+            (resolver or _DEFAULT_DNS_RESOLVER).resolve(
+                host, port or (443 if scheme == "https" else 80)
+            )
+        except DNSResolutionError as exc:
+            raise UnsafeURL(f"Unsafe or unresolvable destination: {exc}") from exc
+    return normalised
 
 class _Controller:
     def __init__(self, manager: DomainManager, *, timeout=20.0, connect_timeout=5.0,
                  max_bytes=10*1024*1024, max_redirects=5, require_https=True,
-                 domain_policy=None, allowed_redirect_hosts=None, user_agent="SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"):
+                 domain_policy=None, allowed_redirect_hosts=None, dns_resolver=None, user_agent="SSSBOT/1.0 (+https://github.com/jamesiswfh/super-scraper-beta; responsible research acquisition)"):
         if timeout <= 0 or connect_timeout <= 0 or max_bytes < 1 or max_redirects < 0: raise ValueError("Invalid HTTP engine limits")
         self.manager, self.timeout, self.connect_timeout = manager, timeout, connect_timeout
         self.max_bytes, self.max_redirects, self.require_https = max_bytes, max_redirects, require_https
         self.domain_policy, self.user_agent = domain_policy, user_agent
+        self.dns_resolver = dns_resolver or _DEFAULT_DNS_RESOLVER
         self.allowed_redirect_hosts = tuple(str(x).lower().rstrip(".") for x in (allowed_redirect_hosts or ()))
     def headers(self, url, method):
         h = {"User-Agent":self.user_agent,"Accept":"text/html,application/xhtml+xml,application/xml,text/xml,text/plain,*/*;q=0.5","Accept-Encoding":"identity"}
@@ -76,7 +93,14 @@ class _Controller:
         if not any(host == allowed or host.endswith("." + allowed) for allowed in self.allowed_redirect_hosts):
             raise UnsafeURL(f"Redirect host {host!r} is outside the configured publisher allowlist")
     def reserve(self, url, *, redirect=False):
-        validate_public_url(url, require_https=self.require_https)
+        validate_public_url(url, require_https=self.require_https, resolve=False)
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        try:
+            target = self.dns_resolver.resolve(host, port)
+        except DNSResolutionError as exc:
+            raise UnsafeURL(f"Unsafe or unresolvable destination: {exc}") from exc
         if redirect:
             ok, reason = self.manager.reserve_redirect(url, overrides=self.domain_policy)
         else:
@@ -91,6 +115,7 @@ class _Controller:
                     cooldown_source="minimum_request_interval",
                 )
             raise AcquisitionDeferred(f"{domain}: {reason}", domain=domain)
+        return target
     def finish(self, original, current, status, headers, body, method):
         if status == 304 and method == "GET":
             self.manager.complete(current,status,headers,overrides=self.domain_policy)
@@ -125,18 +150,18 @@ class _SyncBase:
     def __init__(self, manager, **opts): self.c = _Controller(manager, **opts)
     def _fetch(self,url,method,send,iter_chunks,close):
         if method not in ("GET","HEAD"): raise ValueError("Only GET and HEAD are supported")
-        original = validate_public_url(url,require_https=self.c.require_https); current=original
+        original = validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
-            self.c.reserve(current, redirect=hop > 0); response=None
+            target = target = self.c.reserve(current, redirect=hop > 0); response=None
             try:
-                response=send(method,current,self.c.headers(original,method))
+                response=send(method,current,self.c.headers(original,method),target)
                 status=int(response.status_code); headers={str(k).lower():str(v) for k,v in response.headers.items()}
                 if status in (301,302,303,307,308):
                     location=headers.get("location")
                     self.c.manager.complete(current,status,headers,overrides=self.c.domain_policy)
                     if not location: raise HTTPTransportError("Redirect missing Location")
                     if hop >= self.c.max_redirects: raise HTTPTransportError("Redirect limit reached")
-                    current=validate_public_url(urljoin(current,location),require_https=self.c.require_https); self.c.check_redirect_host(current); continue
+                    current=validate_public_url(urljoin(current,location),require_https=self.c.require_https,resolve=False); self.c.check_redirect_host(current); continue
                 if status == 304: return self.c.finish(original,current,status,headers,b"",method)
                 body=bytearray()
                 if method=="GET":
@@ -160,40 +185,113 @@ class _SyncBase:
     def __enter__(self): return self
     def __exit__(self,*args): self.close()
 
+class _PinnedSyncBackend:
+    """httpcore backend that connects only to the already-vetted address set."""
+    def __init__(self, target):
+        import httpcore
+        self._backend = httpcore.SyncBackend()
+        self._target = target
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        import httpcore
+        if host.lower().rstrip(".") != self._target.hostname or port != self._target.port:
+            raise httpcore.ConnectError("Connection target differs from validated DNS target")
+        last_error = None
+        for address in self._target.addresses:
+            try:
+                return self._backend.connect_tcp(address, port, timeout, local_address, socket_options)
+            except Exception as exc:
+                last_error = exc
+        raise httpcore.ConnectError(f"Could not connect to any validated address: {last_error}")
+    def connect_unix_socket(self, *args, **kwargs):
+        raise RuntimeError("Unix sockets are not permitted")
+    def sleep(self, seconds):
+        return self._backend.sleep(seconds)
+
+
+class _PinnedAsyncBackend:
+    """Async httpcore backend pinned to the validated address set."""
+    def __init__(self, target):
+        import httpcore
+        self._backend = httpcore.AnyIOBackend()
+        self._target = target
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        import httpcore
+        if host.lower().rstrip(".") != self._target.hostname or port != self._target.port:
+            raise httpcore.ConnectError("Connection target differs from validated DNS target")
+        last_error = None
+        for address in self._target.addresses:
+            try:
+                return await self._backend.connect_tcp(address, port, timeout, local_address, socket_options)
+            except Exception as exc:
+                last_error = exc
+        raise httpcore.ConnectError(f"Could not connect to any validated address: {last_error}")
+    async def connect_unix_socket(self, *args, **kwargs):
+        raise RuntimeError("Unix sockets are not permitted")
+    async def sleep(self, seconds):
+        return await self._backend.sleep(seconds)
+
+
 class HTTPXTransport(_SyncBase):
-    """Synchronous HTTPX adapter with connection pooling and optional HTTP/2."""
-    def __init__(self,manager,*,http2=True,**opts):
-        super().__init__(manager,**opts)
+    """Synchronous HTTPX transport with per-request DNS-pinned connections."""
+    def __init__(self, manager, *, http2=True, **opts):
+        super().__init__(manager, **opts)
+        self.http2 = http2
+        self._closed = False
+    def _send(self, method, url, headers, target):
         import httpx
-        self.client=httpx.Client(http2=http2,verify=True,trust_env=False,follow_redirects=False,
-            timeout=httpx.Timeout(self.c.timeout,connect=self.c.connect_timeout),
-            limits=httpx.Limits(max_connections=30,max_keepalive_connections=10))
-    def _send(self,method,url,headers):
-        return self.client.send(self.client.build_request(method,url,headers=headers),stream=True)
+        transport = httpx.HTTPTransport(
+            http2=self.http2, verify=True, trust_env=False,
+            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+            retries=0,
+        )
+        # HTTPX delegates sockets to httpcore. Replacing the backend here pins the
+        # TCP peer while httpcore retains the URL hostname for Host and TLS SNI.
+        transport._pool._network_backend = _PinnedSyncBackend(target)
+        client = httpx.Client(
+            transport=transport, follow_redirects=False,
+            timeout=httpx.Timeout(self.c.timeout, connect=self.c.connect_timeout),
+        )
+        try:
+            response = client.send(client.build_request(method, url, headers=headers), stream=True)
+            response._sss_client = client
+            return response
+        except Exception:
+            client.close()
+            raise
     @staticmethod
-    def _chunks(r): return r.iter_bytes(chunk_size=65536)
+    def _chunks(response):
+        return response.iter_bytes(chunk_size=65536)
     @staticmethod
-    def _close(r): r.close()
-    def get(self,url): return self._fetch(url,"GET",self._send,self._chunks,self._close)
-    def head(self,url): return self._fetch(url,"HEAD",self._send,self._chunks,self._close)
-    def close(self): self.client.close()
+    def _close(response):
+        try:
+            response.close()
+        finally:
+            response._sss_client.close()
+    def get(self, url):
+        if self._closed: raise RuntimeError("Transport is closed")
+        return self._fetch(url, "GET", self._send, self._chunks, self._close)
+    def head(self, url):
+        if self._closed: raise RuntimeError("Transport is closed")
+        return self._fetch(url, "HEAD", self._send, self._chunks, self._close)
+    def close(self):
+        self._closed = True
 
 class _AsyncBase:
     def __init__(self,manager,**opts): self.c=_Controller(manager,**opts)
     async def _fetch(self,url,method,send,iter_chunks,close):
         if method not in ("GET","HEAD"): raise ValueError("Only GET and HEAD are supported")
-        original=validate_public_url(url,require_https=self.c.require_https); current=original
+        original=validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
             self.c.reserve(current, redirect=hop > 0); response=None
             try:
-                response=await send(method,current,self.c.headers(original,method))
+                response=await send(method,current,self.c.headers(original,method),target)
                 status=int(response.status); headers={str(k).lower():str(v) for k,v in response.headers.items()}
                 if status in (301,302,303,307,308):
                     location=headers.get("location")
                     self.c.manager.complete(current,status,headers,overrides=self.c.domain_policy)
                     if not location: raise HTTPTransportError("Redirect missing Location")
                     if hop>=self.c.max_redirects: raise HTTPTransportError("Redirect limit reached")
-                    current=validate_public_url(urljoin(current,location),require_https=self.c.require_https); self.c.check_redirect_host(current); continue
+                    current=validate_public_url(urljoin(current,location),require_https=self.c.require_https,resolve=False); self.c.check_redirect_host(current); continue
                 if status==304: return self.c.finish(original,current,status,headers,b"",method)
                 body=bytearray()
                 if method=="GET":
@@ -218,20 +316,47 @@ class _AsyncBase:
     async def __aexit__(self,*args): await self.close()
 
 class AsyncHTTPXTransport(_AsyncBase):
-    """Asynchronous HTTPX adapter."""
-    def __init__(self,manager,*,http2=True,**opts):
-        super().__init__(manager,**opts)
+    """Asynchronous HTTPX transport with per-request DNS-pinned connections."""
+    def __init__(self, manager, *, http2=True, **opts):
+        super().__init__(manager, **opts)
+        self.http2 = http2
+        self._closed = False
+    async def _send(self, method, url, headers, target):
         import httpx
-        self.client=httpx.AsyncClient(http2=http2,verify=True,trust_env=False,follow_redirects=False,
-            timeout=httpx.Timeout(self.c.timeout,connect=self.c.connect_timeout),
-            limits=httpx.Limits(max_connections=30,max_keepalive_connections=10))
-    async def _send(self,method,url,headers):
-        return await self.client.send(self.client.build_request(method,url,headers=headers),stream=True)
+        transport = httpx.AsyncHTTPTransport(
+            http2=self.http2, verify=True, trust_env=False,
+            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+            retries=0,
+        )
+        transport._pool._network_backend = _PinnedAsyncBackend(target)
+        client = httpx.AsyncClient(
+            transport=transport, follow_redirects=False,
+            timeout=httpx.Timeout(self.c.timeout, connect=self.c.connect_timeout),
+        )
+        try:
+            response = await client.send(
+                client.build_request(method, url, headers=headers), stream=True
+            )
+            response._sss_client = client
+            return response
+        except Exception:
+            await client.aclose()
+            raise
     @staticmethod
-    async def _chunks(r):
-        async for chunk in r.aiter_bytes(chunk_size=65536): yield chunk
+    async def _chunks(response):
+        async for chunk in response.aiter_bytes(chunk_size=65536):
+            yield chunk
     @staticmethod
-    async def _close(r): await r.aclose()
-    async def get(self,url): return await self._fetch(url,"GET",self._send,self._chunks,self._close)
-    async def head(self,url): return await self._fetch(url,"HEAD",self._send,self._chunks,self._close)
-    async def close(self): await self.client.aclose()
+    async def _close(response):
+        try:
+            await response.aclose()
+        finally:
+            await response._sss_client.aclose()
+    async def get(self, url):
+        if self._closed: raise RuntimeError("Transport is closed")
+        return await self._fetch(url, "GET", self._send, self._chunks, self._close)
+    async def head(self, url):
+        if self._closed: raise RuntimeError("Transport is closed")
+        return await self._fetch(url, "HEAD", self._send, self._chunks, self._close)
+    async def close(self):
+        self._closed = True
