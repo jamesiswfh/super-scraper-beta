@@ -1,3 +1,4 @@
+# Stage-one migration workflow; source files are read-only until JSON validation succeeds.
 name: Build private JSON database snapshot
 
 on:
