@@ -160,22 +160,6 @@ class _SyncBase:
     def __enter__(self): return self
     def __exit__(self,*args): self.close()
 
-class RequestsTransport(_SyncBase):
-    """Synchronous Requests adapter for simple jobs and compatibility."""
-    def __init__(self,manager,**opts):
-        super().__init__(manager,**opts)
-        import requests
-        self.session=requests.Session(); self.session.trust_env=False; self.session.verify=True
-    def _send(self,method,url,headers):
-        return self.session.request(method,url,headers=headers,timeout=(self.c.connect_timeout,self.c.timeout),allow_redirects=False,stream=True)
-    @staticmethod
-    def _chunks(r): return r.iter_content(chunk_size=65536)
-    @staticmethod
-    def _close(r): r.close()
-    def get(self,url): return self._fetch(url,"GET",self._send,self._chunks,self._close)
-    def head(self,url): return self._fetch(url,"HEAD",self._send,self._chunks,self._close)
-    def close(self): self.session.close()
-
 class HTTPXTransport(_SyncBase):
     """Synchronous HTTPX adapter with connection pooling and optional HTTP/2."""
     def __init__(self,manager,*,http2=True,**opts):
@@ -251,31 +235,3 @@ class AsyncHTTPXTransport(_AsyncBase):
     async def get(self,url): return await self._fetch(url,"GET",self._send,self._chunks,self._close)
     async def head(self,url): return await self._fetch(url,"HEAD",self._send,self._chunks,self._close)
     async def close(self): await self.client.aclose()
-
-class AiohttpTransport(_AsyncBase):
-    """aiohttp adapter with explicit total and per-host connection limits."""
-    def __init__(self,manager,*,max_connections=50,max_connections_per_host=2,**opts):
-        super().__init__(manager,**opts)
-        if max_connections<1 or max_connections_per_host<1: raise ValueError("Connection limits must be positive")
-        import aiohttp
-        self.aiohttp=aiohttp
-        self.connector=aiohttp.TCPConnector(limit=max_connections,limit_per_host=max_connections_per_host,ssl=True)
-        self.timeout=aiohttp.ClientTimeout(total=self.c.timeout,connect=self.c.connect_timeout,sock_read=self.c.timeout)
-        self.session=None
-    async def __aenter__(self):
-        self.session=self.aiohttp.ClientSession(connector=self.connector,timeout=self.timeout,trust_env=False,auto_decompress=False)
-        return self
-    async def _send(self,method,url,headers):
-        if self.session is None: raise RuntimeError("Use AiohttpTransport inside async with")
-        return await self.session.request(method,url,headers=headers,allow_redirects=False,ssl=True)
-    @staticmethod
-    async def _chunks(r):
-        async for chunk in r.content.iter_chunked(65536): yield chunk
-    @staticmethod
-    async def _close(r): r.release()
-    async def get(self,url): return await self._fetch(url,"GET",self._send,self._chunks,self._close)
-    async def head(self,url): return await self._fetch(url,"HEAD",self._send,self._chunks,self._close)
-    async def close(self):
-        if self.session is not None:
-            await self.session.close(); self.session=None
-        else: await self.connector.close()
