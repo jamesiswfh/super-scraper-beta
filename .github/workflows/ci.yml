@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, ws-dev]
+    branches: [main, ws-dev, dev-dns-sec]
   pull_request:
     branches: [main, ws-dev]
   workflow_dispatch:
