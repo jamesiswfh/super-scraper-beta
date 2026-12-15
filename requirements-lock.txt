@@ -10,6 +10,7 @@ certifi==2026.11.20
 charset-normalizer==3.5.3
 courlan==1.5.0
 dateparser==1.5.1
+dnspython==2.8.0
 extruct==0.18.0
 feedparser==6.0.14
 feedparser-sgmllib==2.1.0
