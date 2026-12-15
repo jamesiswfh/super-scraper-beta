@@ -15,11 +15,19 @@ import feedparser
 from lxml import etree
 
 from .domain_manager import AcquisitionDeferred, DomainManager
-from .http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError, UnsafeURL
+from .http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError, UnsafeURL, validate_public_url
 
 
 class FeedSafetyError(ValueError):
     """Feed URL or response rejected by safety controls."""
+
+
+def _validate_url(url: str, require_https: bool = True) -> str:
+    """Compatibility validator; network requests use the engine's pinned resolver."""
+    try:
+        return validate_public_url(url, require_https=require_https)
+    except UnsafeURL as exc:
+        raise FeedSafetyError(str(exc)) from exc
 
 
 def _get_bytes(
