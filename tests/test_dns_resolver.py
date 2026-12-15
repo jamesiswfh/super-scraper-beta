@@ -45,6 +45,27 @@ class DNSResolverTests(unittest.TestCase):
         with self.assertRaises(UnsafeAddress):
             resolver.resolve("127.0.0.1")
 
+    def test_nat64_translation_prefix_rejected(self):
+        resolver, _ = self.make_resolver({"AAAA": ["64:ff9b::a9fe:a9fe"]})
+        with self.assertRaises(UnsafeAddress):
+            resolver.resolve("nat64.example")
+
+    def test_nat64_local_use_prefix_rejected(self):
+        resolver, _ = self.make_resolver({"AAAA": ["64:ff9b:1::a9fe:a9fe"]})
+        with self.assertRaises(UnsafeAddress):
+            resolver.resolve("nat64-local.example")
+
+    def test_six_to_four_embedded_private_ipv4_rejected(self):
+        resolver, _ = self.make_resolver({"AAAA": ["2002:a9fe:a9fe::1"]})
+        with self.assertRaises(UnsafeAddress):
+            resolver.resolve("6to4.example")
+
+    def test_teredo_embedded_private_client_ipv4_rejected(self):
+        # Complement of 169.254.169.254 in the final 32 bits.
+        resolver, _ = self.make_resolver({"AAAA": ["2001:0000:0808:0808:0000:0000:5601:5601"]})
+        with self.assertRaises(UnsafeAddress):
+            resolver.resolve("teredo.example")
+
     def test_empty_answer_fails_closed(self):
         resolver, _ = self.make_resolver({})
         with self.assertRaises(DNSResolutionError):
