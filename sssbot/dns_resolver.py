@@ -84,11 +84,37 @@ class PublicDNSResolver:
     @staticmethod
     def _validate_addresses(addresses: Iterable[str]) -> tuple[str, ...]:
         parsed = set()
+        nat64_prefixes = (
+            ipaddress.ip_network("64:ff9b::/96"),
+            ipaddress.ip_network("64:ff9b:1::/48"),
+        )
+        six_to_four = ipaddress.ip_network("2002::/16")
+        teredo = ipaddress.ip_network("2001::/32")
         for value in addresses:
             try:
                 address = ipaddress.ip_address(value)
-            except ValueError as exc:
+            except (ValueError, TypeError) as exc:
                 raise DNSResolutionError("DNS returned an invalid IP address") from exc
+
+            embedded = []
+            if isinstance(address, ipaddress.IPv6Address):
+                if any(address in prefix for prefix in nat64_prefixes):
+                    raise UnsafeAddress(f"DNS returned an address in a NAT64 translation prefix: {address}")
+                if address.ipv4_mapped is not None:
+                    embedded.append(address.ipv4_mapped)
+                elif address in six_to_four:
+                    embedded.append(ipaddress.IPv4Address((int(address) >> 80) & 0xffffffff))
+                elif address in teredo:
+                    # RFC 4380 stores the client IPv4 address in complemented form.
+                    embedded.append(ipaddress.IPv4Address((~int(address)) & 0xffffffff))
+                    embedded.append(ipaddress.IPv4Address((int(address) >> 64) & 0xffffffff))
+
+            for inner in embedded:
+                if not inner.is_global:
+                    raise UnsafeAddress(
+                        f"DNS returned an IPv6 transition address embedding a non-public IPv4 destination: {address}"
+                    )
+
             # is_global is intentionally stricter than merely excluding RFC1918.
             # Reject the entire answer set if even one address is not globally routable.
             if not address.is_global:
@@ -97,6 +123,11 @@ class PublicDNSResolver:
         if not parsed:
             raise DNSResolutionError("Hostname returned no A or AAAA addresses")
         return tuple(sorted((str(x) for x in parsed), key=lambda x: (":" in x, x)))
+
+    @classmethod
+    def validate_public_addresses(cls, addresses: Iterable[str]) -> tuple[str, ...]:
+        """Independently apply the public-address policy to an address collection."""
+        return cls._validate_addresses(addresses)
 
     def resolve(self, hostname: str, port: int = 443) -> ResolvedTarget:
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
