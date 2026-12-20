@@ -90,6 +90,7 @@ jobs:
           from urllib.parse import urlsplit
 
           from sssbot.rss import collect_feed_results, _dedupe_with_state
+          from sssbot.run_observations import write_rss_observations
           from sssbot.domain_manager import DomainManager
 
           limit_value = os.environ.get("FEED_LIMIT", "ALL").strip().upper()
@@ -210,37 +211,12 @@ jobs:
           run_dir.mkdir(parents=True, exist_ok=False)
 
           # Each collector run writes its own immutable observation file.
-          # No shared ledger/database is read-modify-written by this workflow.
+          # The helper enforces exclusive creation and keeps the event schema covered by unit tests.
           observation_path = run_dir / "observations.jsonl"
-          with observation_path.open("x", encoding="utf-8") as handle:
-              for position, item in enumerate(items, start=1):
-                  raw_url = item.get("url")
-                  try:
-                      host = urlsplit(str(raw_url)).hostname if raw_url else None
-                  except ValueError:
-                      host = None
-                  identity = f"rss:{run_id}:{run_attempt}:{position}:{item.get('entry_id') or raw_url or ''}"
-                  observation = {
-                      "schema_version": 1,
-                      "event_id": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
-                      "event_type": "feed_entry_discovered",
-                      "discovered_by": "rss",
-                      "provider": "rss_atom",
-                      "url": raw_url,
-                      "title": item.get("title"),
-                      "publisher": host,
-                      "source_domain": host,
-                      "feed_name": item.get("feed_name"),
-                      "feed_url": item.get("configured_feed_url") or item.get("feed_url"),
-                      "final_feed_url": item.get("final_feed_url") or item.get("feed_url"),
-                      "entry_id": item.get("entry_id"),
-                      "published": item.get("published"),
-                      "summary": item.get("summary"),
-                      "observed_at": item.get("collected_at") or now.isoformat(),
-                      "run_id": run_id,
-                      "run_attempt": run_attempt,
-                  }
-                  handle.write(json.dumps(observation, ensure_ascii=False, sort_keys=True) + "\n")
+          observations_written = write_rss_observations(
+              observation_path, items, run_id=run_id,
+              run_attempt=run_attempt, observed_at=now.isoformat(),
+          )
 
           with (run_dir / "new_entries.jsonl").open("w", encoding="utf-8") as handle:
               for item in safe_items:
