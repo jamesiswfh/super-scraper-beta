@@ -14,8 +14,8 @@ Both transports share the SSSBOT `DomainManager`, URL checks, redirect validatio
 - Redirects are followed manually and each destination is revalidated. Redirect hops still count against the rolling hourly request budget and cooldowns. If no explicit source interval is configured, only the engine default minimum interval is waived for the immediate redirect continuation; an explicit per-source interval remains in force.
 - TLS verification is enabled; proxy environment inheritance is disabled.
 - Only GET and HEAD are supported. No login or form-submission automation.
-- Connect and total/read timeouts are mandatory.
-- Responses are streamed and limited to 10 MiB by default.
+- One absolute wall-clock deadline covers DNS resolution, connection establishment, TLS negotiation, request writes, response headers, body reads and redirect hops. Each socket operation is clamped to the remaining time.
+- Responses are streamed as raw bytes and limited to 10 MiB by default. Non-identity `Content-Encoding` responses are rejected rather than transparently decompressed, so compressed payloads cannot bypass the body limit.
 - Every request passes through the shared Domain Manager. 429 cooldowns are honoured; 401/403 are not bypassed.
 - ETag and Last-Modified validators are used for cached GET responses; 304 reuses the stored body.
 - No automatic retries are performed by the transport. The Domain Manager controls cooldown/backoff.
