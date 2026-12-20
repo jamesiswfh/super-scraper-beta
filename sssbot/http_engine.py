@@ -1,6 +1,7 @@
 """Safe, policy-governed HTTP transports for SSSBOT."""
 from __future__ import annotations
 import re
+import time
 from .dns_resolver import PublicDNSResolver, DNSResolutionError
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
@@ -10,6 +11,8 @@ from .domain_manager import AcquisitionDeferred, DomainManager, retry_after_seco
 class HTTPTransportError(RuntimeError): pass
 class UnsafeURL(HTTPTransportError): pass
 class ResponseTooLarge(HTTPTransportError): pass
+class UnsupportedContentEncoding(HTTPTransportError): pass
+
 class HTTPStatusError(HTTPTransportError):
     def __init__(self, status_code: int, url: str):
         self.status_code, self.url = status_code, url
@@ -154,15 +157,79 @@ class _Controller:
         return HTTPResult(original,current,status,headers,body)
     def fail(self,url,exc): self.manager.fail(url,f"{type(exc).__name__}: {exc}",overrides=self.domain_policy)
 
+
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Total HTTP request deadline exceeded")
+
+
+def _bounded_timeout(deadline: float, timeout: float | None, *, phase: str):
+    import httpcore
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        error = httpcore.ConnectTimeout if phase == "connect" else (
+            httpcore.WriteTimeout if phase == "write" else httpcore.ReadTimeout
+        )
+        raise error("Total HTTP request deadline exceeded")
+    return remaining if timeout is None else min(float(timeout), remaining)
+
+
+class _DeadlineSyncStream:
+    """Clamp every socket operation, including TLS, to one absolute deadline."""
+    def __init__(self, stream, deadline: float):
+        self._stream, self._deadline = stream, deadline
+    def read(self, max_bytes: int, timeout: float | None = None):
+        return self._stream.read(max_bytes, _bounded_timeout(self._deadline, timeout, phase="read"))
+    def write(self, buffer: bytes, timeout: float | None = None):
+        return self._stream.write(buffer, _bounded_timeout(self._deadline, timeout, phase="write"))
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        stream = self._stream.start_tls(ssl_context, server_hostname,
+            _bounded_timeout(self._deadline, timeout, phase="connect"))
+        return _DeadlineSyncStream(stream, self._deadline)
+    def get_extra_info(self, info: str):
+        return self._stream.get_extra_info(info)
+    def close(self):
+        return self._stream.close()
+
+
+class _DeadlineAsyncStream:
+    """Async equivalent of _DeadlineSyncStream."""
+    def __init__(self, stream, deadline: float):
+        self._stream, self._deadline = stream, deadline
+    async def read(self, max_bytes: int, timeout: float | None = None):
+        return await self._stream.read(max_bytes, _bounded_timeout(self._deadline, timeout, phase="read"))
+    async def write(self, buffer: bytes, timeout: float | None = None):
+        return await self._stream.write(buffer, _bounded_timeout(self._deadline, timeout, phase="write"))
+    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        stream = await self._stream.start_tls(ssl_context, server_hostname,
+            _bounded_timeout(self._deadline, timeout, phase="connect"))
+        return _DeadlineAsyncStream(stream, self._deadline)
+    def get_extra_info(self, info: str):
+        return self._stream.get_extra_info(info)
+    async def aclose(self):
+        return await self._stream.aclose()
+
+
+def _validate_content_encoding(headers: dict[str, str]) -> None:
+    encoding = headers.get("content-encoding", "").strip().lower()
+    if encoding and encoding != "identity":
+        raise UnsupportedContentEncoding(
+            f"Compressed HTTP responses are not accepted (Content-Encoding: {encoding})"
+        )
+
+
 class _SyncBase:
     def __init__(self, manager, **opts): self.c = _Controller(manager, **opts)
     def _fetch(self,url,method,send,iter_chunks,close):
         if method not in ("GET","HEAD"): raise ValueError("Only GET and HEAD are supported")
+        deadline = time.monotonic() + self.c.timeout
         original = validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
+            _check_deadline(deadline)
             target = self.c.reserve(current, redirect=hop > 0); response=None
             try:
-                response=send(method,current,self.c.headers(original,method),target)
+                _check_deadline(deadline)
+                response=send(method,current,self.c.headers(original,method),target,deadline)
                 status=int(response.status_code); headers={str(k).lower():str(v) for k,v in response.headers.items()}
                 if status in (301,302,303,307,308):
                     location=headers.get("location")
@@ -173,16 +240,19 @@ class _SyncBase:
                 if status == 304: return self.c.finish(original,current,status,headers,b"",method)
                 body=bytearray()
                 if method=="GET":
+                    _validate_content_encoding(headers)
                     size=headers.get("content-length")
                     if size:
                         try:
                             if int(size)>self.c.max_bytes: raise ResponseTooLarge("Content-Length exceeds response limit")
                         except ValueError: pass
                     for chunk in iter_chunks(response):
+                        _check_deadline(deadline)
                         body.extend(chunk)
                         if len(body)>self.c.max_bytes: raise ResponseTooLarge("Response exceeds configured limit")
+                _check_deadline(deadline)
                 return self.c.finish(original,current,status,headers,bytes(body),method)
-            except ResponseTooLarge as exc:
+            except (ResponseTooLarge, UnsupportedContentEncoding) as exc:
                 self.c.manager.release(current, detail=str(exc)); raise
             except (AcquisitionDeferred,HTTPStatusError,HTTPTransportError): raise
             except Exception as exc:
@@ -195,10 +265,11 @@ class _SyncBase:
 
 class _PinnedSyncBackend:
     """httpcore backend that connects only to the already-vetted address set."""
-    def __init__(self, target):
+    def __init__(self, target, deadline: float | None = None):
         import httpcore
         self._backend = httpcore.SyncBackend()
         self._target = target
+        self._deadline = deadline
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         import httpcore
         if host.encode("idna").decode("ascii").lower().rstrip(".") != self._target.hostname or port != self._target.port:
@@ -206,7 +277,12 @@ class _PinnedSyncBackend:
         last_error = None
         for address in self._target.addresses:
             try:
-                return self._backend.connect_tcp(address, port, timeout, local_address, socket_options)
+                stream = self._backend.connect_tcp(
+                    address, port,
+                    _bounded_timeout(self._deadline, timeout, phase="connect") if self._deadline is not None else timeout,
+                    local_address, socket_options,
+                )
+                return _DeadlineSyncStream(stream, self._deadline) if self._deadline is not None else stream
             except Exception as exc:
                 last_error = exc
         raise httpcore.ConnectError(f"Could not connect to any validated address: {last_error}")
@@ -218,10 +294,11 @@ class _PinnedSyncBackend:
 
 class _PinnedAsyncBackend:
     """Async httpcore backend pinned to the validated address set."""
-    def __init__(self, target):
+    def __init__(self, target, deadline: float | None = None):
         import httpcore
         self._backend = httpcore.AnyIOBackend()
         self._target = target
+        self._deadline = deadline
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         import httpcore
         if host.lower().rstrip(".") != self._target.hostname or port != self._target.port:
@@ -229,7 +306,12 @@ class _PinnedAsyncBackend:
         last_error = None
         for address in self._target.addresses:
             try:
-                return await self._backend.connect_tcp(address, port, timeout, local_address, socket_options)
+                stream = await self._backend.connect_tcp(
+                    address, port,
+                    _bounded_timeout(self._deadline, timeout, phase="connect") if self._deadline is not None else timeout,
+                    local_address, socket_options,
+                )
+                return _DeadlineAsyncStream(stream, self._deadline) if self._deadline is not None else stream
             except Exception as exc:
                 last_error = exc
         raise httpcore.ConnectError(f"Could not connect to any validated address: {last_error}")
@@ -245,8 +327,9 @@ class HTTPXTransport(_SyncBase):
         super().__init__(manager, **opts)
         self.http2 = http2
         self._closed = False
-    def _send(self, method, url, headers, target):
+    def _send(self, method, url, headers, target, deadline=None):
         import httpx
+        deadline = deadline if deadline is not None else time.monotonic() + self.c.timeout
         transport = httpx.HTTPTransport(
             http2=self.http2, verify=True, trust_env=False,
             limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
@@ -254,7 +337,7 @@ class HTTPXTransport(_SyncBase):
         )
         # HTTPX delegates sockets to httpcore. Replacing the backend here pins the
         # TCP peer while httpcore retains the URL hostname for Host and TLS SNI.
-        transport._pool._network_backend = _PinnedSyncBackend(target)
+        transport._pool._network_backend = _PinnedSyncBackend(target, deadline)
         client = httpx.Client(
             transport=transport, follow_redirects=False,
             timeout=httpx.Timeout(self.c.timeout, connect=self.c.connect_timeout),
@@ -268,7 +351,7 @@ class HTTPXTransport(_SyncBase):
             raise
     @staticmethod
     def _chunks(response):
-        return response.iter_bytes(chunk_size=65536)
+        return response.iter_raw(chunk_size=65536)
     @staticmethod
     def _close(response):
         try:
@@ -288,11 +371,14 @@ class _AsyncBase:
     def __init__(self,manager,**opts): self.c=_Controller(manager,**opts)
     async def _fetch(self,url,method,send,iter_chunks,close):
         if method not in ("GET","HEAD"): raise ValueError("Only GET and HEAD are supported")
+        deadline = time.monotonic() + self.c.timeout
         original=validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
+            _check_deadline(deadline)
             target = self.c.reserve(current, redirect=hop > 0); response=None
             try:
-                response=await send(method,current,self.c.headers(original,method),target)
+                _check_deadline(deadline)
+                response=await send(method,current,self.c.headers(original,method),target,deadline)
                 status=int(response.status); headers={str(k).lower():str(v) for k,v in response.headers.items()}
                 if status in (301,302,303,307,308):
                     location=headers.get("location")
@@ -303,16 +389,19 @@ class _AsyncBase:
                 if status==304: return self.c.finish(original,current,status,headers,b"",method)
                 body=bytearray()
                 if method=="GET":
+                    _validate_content_encoding(headers)
                     size=headers.get("content-length")
                     if size:
                         try:
                             if int(size)>self.c.max_bytes: raise ResponseTooLarge("Content-Length exceeds response limit")
                         except ValueError: pass
                     async for chunk in iter_chunks(response):
+                        _check_deadline(deadline)
                         body.extend(chunk)
                         if len(body)>self.c.max_bytes: raise ResponseTooLarge("Response exceeds configured limit")
+                _check_deadline(deadline)
                 return self.c.finish(original,current,status,headers,bytes(body),method)
-            except ResponseTooLarge as exc:
+            except (ResponseTooLarge, UnsupportedContentEncoding) as exc:
                 self.c.manager.release(current, detail=str(exc)); raise
             except (AcquisitionDeferred,HTTPStatusError,HTTPTransportError): raise
             except Exception as exc:
@@ -329,14 +418,15 @@ class AsyncHTTPXTransport(_AsyncBase):
         super().__init__(manager, **opts)
         self.http2 = http2
         self._closed = False
-    async def _send(self, method, url, headers, target):
+    async def _send(self, method, url, headers, target, deadline=None):
         import httpx
+        deadline = deadline if deadline is not None else time.monotonic() + self.c.timeout
         transport = httpx.AsyncHTTPTransport(
             http2=self.http2, verify=True, trust_env=False,
             limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
             retries=0,
         )
-        transport._pool._network_backend = _PinnedAsyncBackend(target)
+        transport._pool._network_backend = _PinnedAsyncBackend(target, deadline)
         client = httpx.AsyncClient(
             transport=transport, follow_redirects=False,
             timeout=httpx.Timeout(self.c.timeout, connect=self.c.connect_timeout),
@@ -352,7 +442,7 @@ class AsyncHTTPXTransport(_AsyncBase):
             raise
     @staticmethod
     async def _chunks(response):
-        async for chunk in response.aiter_bytes(chunk_size=65536):
+        async for chunk in response.aiter_raw(chunk_size=65536):
             yield chunk
     @staticmethod
     async def _close(response):
