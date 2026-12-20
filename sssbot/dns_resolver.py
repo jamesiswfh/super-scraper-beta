@@ -88,6 +88,10 @@ class PublicDNSResolver:
             ipaddress.ip_network("64:ff9b::/96"),
             ipaddress.ip_network("64:ff9b:1::/48"),
         )
+        # IPv4-compatible IPv6 addresses use the deprecated ::/96 format.
+        # Reject the whole prefix: interpreting embedded IPv4 values here is
+        # unnecessary and risks treating non-public IPv4 destinations as global.
+        ipv4_compatible = ipaddress.ip_network("::/96")
         six_to_four = ipaddress.ip_network("2002::/16")
         teredo = ipaddress.ip_network("2001::/32")
         for value in addresses:
@@ -98,6 +102,10 @@ class PublicDNSResolver:
 
             embedded = []
             if isinstance(address, ipaddress.IPv6Address):
+                if address in ipv4_compatible:
+                    raise UnsafeAddress(
+                        f"DNS returned a deprecated IPv4-compatible IPv6 destination: {address}"
+                    )
                 if any(address in prefix for prefix in nat64_prefixes):
                     raise UnsafeAddress(f"DNS returned an address in a NAT64 translation prefix: {address}")
                 if address.ipv4_mapped is not None:
