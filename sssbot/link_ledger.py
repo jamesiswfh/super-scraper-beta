@@ -56,7 +56,8 @@ def _safe_text(value: object, limit: int = 2000) -> str | None:
 def _event_id(event: dict) -> str:
     stable = {key: event.get(key) for key in (
         "event_type", "run_id", "run_attempt", "publisher", "url_key",
-        "result_position", "status",
+        "result_position", "status", "discovered_by", "parent_url", "depth",
+        "source_domain", "query", "provider",
     )}
     encoded = json.dumps(stable, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
