@@ -179,6 +179,10 @@ class PublicDNSResolver:
                 raise DNSResolutionError("DNS resolution failed or timed out") from exc
             except dns.resolver.NoAnswer:
                 continue
+            except dns.exception.DNSException as exc:
+                # Keep unexpected dnspython failures inside the resolver's
+                # controlled error contract; callers must fail closed.
+                raise DNSResolutionError("DNS resolution failed") from exc
             if answer.rrset is None:
                 continue
             ttls.append(int(answer.rrset.ttl))
