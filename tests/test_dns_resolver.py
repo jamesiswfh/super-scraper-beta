@@ -78,6 +78,15 @@ class DNSResolverTests(unittest.TestCase):
         with self.assertRaises(DNSResolutionError):
             resolver.resolve("missing.example")
 
+    def test_unexpected_dnspython_exception_is_normalised(self):
+        resolver, fake = self.make_resolver({
+            "A": dns.exception.DNSException("unexpected resolver failure")
+        })
+        with self.assertRaisesRegex(DNSResolutionError, "^DNS resolution failed$") as caught:
+            resolver.resolve("broken-dns.example")
+        self.assertIsInstance(caught.exception.__cause__, dns.exception.DNSException)
+        fake.resolve.assert_called_once()
+
     def test_cache_uses_ttl_and_normalised_hostname(self):
         resolver, fake = self.make_resolver({"A": ["93.184.216.34"]})
         first = resolver.resolve("EXAMPLE.com.")
