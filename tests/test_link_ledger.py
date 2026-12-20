@@ -134,12 +134,13 @@ class LedgerTests(unittest.TestCase):
         events = report_events(report, run_id="123")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "links.jsonl"
-            self.assertEqual(append_events(path, events), 1)
+            self.assertEqual(append_events(path, events), 2)
             self.assertEqual(append_events(path, events), 0)
             rows = queue_snapshot(path)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["url"], "https://example.com/a")
-            self.assertEqual(rows[0]["observations"], 1)
+            self.assertEqual(rows[0]["observations"], 2)
+            self.assertEqual(rows[0]["discovery_methods"], ["brave_search", "feed"])
             self.assertEqual(rows[0]["status"], "discovered")
 
     def test_old_feed_entries_are_marked_stale_and_not_pending(self):
