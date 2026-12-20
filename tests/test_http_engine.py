@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import time
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
-from sssbot.dns_resolver import ResolvedTarget
+from sssbot.dns_resolver import ResolvedTarget, PublicDNSResolver, UnsafeAddress
 from sssbot.http_engine import HTTPResult, UnsafeURL, UnsupportedContentEncoding, _validate_content_encoding, _DeadlineSyncStream, _DeadlineAsyncStream, _Controller, _PinnedSyncBackend, _PinnedAsyncBackend, HTTPXTransport, AsyncHTTPXTransport, validate_public_url
 
 class _FakeDNSResolver:
@@ -49,6 +49,16 @@ class URLTests(unittest.TestCase):
     def test_mixed_public_private_dns_rejected(self):
         with self.assertRaises(UnsafeURL):
             validate_public_url("https://mixed.example", resolver=_FakeDNSResolver())
+
+class DNSAddressValidationTests(unittest.TestCase):
+    def test_ipv4_compatible_ipv6_destinations_are_rejected(self):
+        # The deprecated ::/96 format can encode IPv4 loopback or public IPv4.
+        # Reject the format rather than trusting its outer IPv6 classification.
+        for address in ("::7f00:1", "::808:808"):
+            with self.subTest(address=address):
+                with self.assertRaises(UnsafeAddress):
+                    PublicDNSResolver.validate_public_addresses((address,))
+
 
 class PinnedBackendTests(unittest.TestCase):
     def setUp(self):
