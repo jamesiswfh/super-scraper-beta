@@ -423,15 +423,6 @@ jobs:
           print(f"Exported {len(files)} private data files to {owner_repo}.")
           PY
 
-      - name: Upload a convenience copy of the metadata report
-        if: always() && steps.private_data.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rss-atom-run-${{ github.run_id }}
-          path: private-data/research/rss/runs/
-          if-no-files-found: warn
-          retention-days: 14
-
       - name: Enforce at least one successful feed
         if: always() && steps.collect.outcome == 'success'
         env:
