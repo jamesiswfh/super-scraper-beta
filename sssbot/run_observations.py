@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Iterable
 
 
@@ -11,6 +12,10 @@ def rss_observation(item: dict[str, Any], *, run_id: str, run_attempt: int,
                     position: int, observed_at: str) -> dict[str, Any]:
     """Build the stable RSS observation envelope used by the RSS workflow."""
     raw_url = item.get("url")
+    try:
+        host = urlsplit(str(raw_url)).hostname if raw_url else None
+    except ValueError:
+        host = None
     identity = f"rss:{run_id}:{run_attempt}:{position}:{item.get('entry_id') or raw_url or ''}"
     return {
         "schema_version": 1,
@@ -20,8 +25,8 @@ def rss_observation(item: dict[str, Any], *, run_id: str, run_attempt: int,
         "provider": "rss_atom",
         "url": raw_url,
         "title": item.get("title"),
-        "publisher": item.get("publisher") or item.get("source_domain"),
-        "source_domain": item.get("publisher") or item.get("source_domain"),
+        "publisher": host,
+        "source_domain": host,
         "feed_name": item.get("feed_name"),
         "feed_url": item.get("configured_feed_url") or item.get("feed_url"),
         "final_feed_url": item.get("final_feed_url") or item.get("feed_url"),
