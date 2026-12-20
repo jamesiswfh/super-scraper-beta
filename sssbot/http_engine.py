@@ -1,5 +1,6 @@
 """Safe, policy-governed HTTP transports for SSSBOT."""
 from __future__ import annotations
+import asyncio
 import re
 import time
 from .dns_resolver import PublicDNSResolver, DNSResolutionError
@@ -95,7 +96,8 @@ class _Controller:
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
         if not any(host == allowed or host.endswith("." + allowed) for allowed in self.allowed_redirect_hosts):
             raise UnsafeURL(f"Redirect host {host!r} is outside the configured publisher allowlist")
-    def reserve(self, url, *, redirect=False, deadline=None):
+    def resolve_target(self, url, *, deadline=None):
+        """Resolve and validate a destination without reserving its request budget."""
         validate_public_url(url, require_https=self.require_https, resolve=False)
         parsed = urlsplit(url)
         host = parsed.hostname or ""
@@ -113,8 +115,11 @@ class _Controller:
             addresses = PublicDNSResolver.validate_public_addresses(target.addresses)
             if addresses != target.addresses:
                 target = type(target)(expected_host, port, addresses, target.expires_at)
+            return target
         except (DNSResolutionError, AttributeError, TypeError) as exc:
             raise UnsafeURL(f"Unsafe or unresolvable destination: {exc}") from exc
+
+    def _reserve_budget(self, url, target, *, redirect=False):
         if redirect:
             ok, reason = self.manager.reserve_redirect(url, overrides=self.domain_policy)
         else:
@@ -130,6 +135,15 @@ class _Controller:
                 )
             raise AcquisitionDeferred(f"{domain}: {reason}", domain=domain)
         return target
+
+    def reserve(self, url, *, redirect=False, deadline=None):
+        target = self.resolve_target(url, deadline=deadline)
+        return self._reserve_budget(url, target, redirect=redirect)
+
+    async def reserve_async(self, url, *, redirect=False, deadline=None):
+        """Resolve DNS off the event loop, then reserve the budget synchronously."""
+        target = await asyncio.to_thread(self.resolve_target, url, deadline=deadline)
+        return self._reserve_budget(url, target, redirect=redirect)
     def finish(self, original, current, status, headers, body, method):
         if status == 304 and method == "GET":
             self.manager.complete(current,status,headers,overrides=self.domain_policy)
@@ -229,7 +243,7 @@ class _SyncBase:
         original = validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
             _check_deadline(deadline)
-            target = self.c.reserve(current, redirect=hop > 0, deadline=deadline); response=None
+            target = await self.c.reserve_async(current, redirect=hop > 0, deadline=deadline); response=None
             try:
                 _check_deadline(deadline)
                 response=send(method,current,self.c.headers(original,method),target,deadline)
