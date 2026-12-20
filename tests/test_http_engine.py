@@ -259,6 +259,40 @@ class DeadlineAndEncodingTests(unittest.TestCase):
         asyncio.run(run())
 
 
+class AsyncDNSOffloadTests(unittest.TestCase):
+    def test_async_resolver_does_not_block_event_loop(self):
+        import asyncio
+
+        class SlowResolver:
+            def resolve(self, hostname, port):
+                time.sleep(0.15)
+                return ResolvedTarget(hostname, port, ("93.184.216.34",), 9999999999)
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                manager = DomainManager(
+                    str(Path(tmp) / "async-dns.sqlite"),
+                    {"minimum_interval_seconds": 0, "maximum_requests_per_hour": 10},
+                )
+                controller = _Controller(manager, dns_resolver=SlowResolver())
+                ticks = 0
+
+                async def heartbeat():
+                    nonlocal ticks
+                    end = asyncio.get_running_loop().time() + 0.12
+                    while asyncio.get_running_loop().time() < end:
+                        ticks += 1
+                        await asyncio.sleep(0.01)
+
+                await asyncio.gather(
+                    controller.reserve_async("https://slow-dns.example/"),
+                    heartbeat(),
+                )
+                self.assertGreaterEqual(ticks, 5)
+
+        asyncio.run(run())
+
+
 class RedirectFlowTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
