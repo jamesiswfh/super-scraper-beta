@@ -159,9 +159,9 @@ jobs:
           candidates = [
               Path(os.environ["REPORT_PATH"]),
               root / "state/crypto/sssbot_domains.sqlite",
-              root / "research/crypto/discovered-links.jsonl",
-              root / "research/crypto/search-results.jsonl",
-              root / "research/crypto/acquisition-events.jsonl",
+              Path(os.environ["REPORT_PATH"]).parent / "discovered-links.jsonl",
+              Path(os.environ["REPORT_PATH"]).parent / "search-results.jsonl",
+              Path(os.environ["REPORT_PATH"]).parent / "acquisition-events.jsonl",
           ]
           raw_dir = Path(os.environ["RAW_DIR"])
           if raw_dir.exists():
