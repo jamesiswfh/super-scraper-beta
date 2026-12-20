@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+from sssbot.http_engine import UnsafeURL
 from sssbot.rss import FeedSafetyError, _validate_url, _dedupe_with_state, stable_entry_id, collect_feed, collect_feed_results, _get_bytes, parse_feed_payload
 from sssbot.domain_manager import AcquisitionDeferred
 from sssbot.observation import to_observation
@@ -28,13 +29,11 @@ class SafetyTests(unittest.TestCase):
             _validate_url("http://example.com/feed.xml")
 
     def test_public_dns_validation(self):
-        records = [(2, 1, 6, "", ("93.184.216.34", 443))]
-        with patch("sssbot.rss.socket.getaddrinfo", return_value=records):
+        with patch("sssbot.rss.validate_public_url", return_value="https://example.com/feed"):
             self.assertEqual(_validate_url("https://example.com/feed"), "https://example.com/feed")
 
     def test_mixed_public_private_dns_rejected(self):
-        records = [(2, 1, 6, "", ("93.184.216.34", 443)), (2, 1, 6, "", ("10.0.0.2", 443))]
-        with patch("sssbot.rss.socket.getaddrinfo", return_value=records):
+        with patch("sssbot.rss.validate_public_url", side_effect=UnsafeURL("mixed DNS answer")):
             with self.assertRaises(FeedSafetyError):
                 _validate_url("https://example.com/feed")
 

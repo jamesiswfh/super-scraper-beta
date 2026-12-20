@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, ws-dev]
+    branches: [main, ws-dev, dev-dns-sec]
   pull_request:
     branches: [main, ws-dev]
   workflow_dispatch:
@@ -38,6 +38,18 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: source/requirements-lock.txt
+      - name: Validate requirements.txt installation
+        working-directory: source
+        run: |
+          python -m venv /tmp/sss-requirements-env
+          /tmp/sss-requirements-env/bin/python -m pip install --upgrade pip
+          /tmp/sss-requirements-env/bin/python -m pip install -r requirements.txt
+      - name: Validate package build and installation
+        working-directory: source
+        run: |
+          python -m venv /tmp/sss-package-env
+          /tmp/sss-package-env/bin/python -m pip install --upgrade pip
+          /tmp/sss-package-env/bin/python -m pip install .
       - name: Install scraper dependencies
         working-directory: source
         run: python -m pip install -r requirements-lock.txt

@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import calendar
 import hashlib
-import ipaddress
 import json
 import sqlite3
-import socket
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +15,7 @@ import feedparser
 from lxml import etree
 
 from .domain_manager import AcquisitionDeferred, DomainManager
-from .http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError, UnsafeURL
+from .http_engine import HTTPXTransport, HTTPStatusError, HTTPTransportError, UnsafeURL, validate_public_url
 
 
 class FeedSafetyError(ValueError):
@@ -25,37 +23,11 @@ class FeedSafetyError(ValueError):
 
 
 def _validate_url(url: str, require_https: bool = True) -> str:
+    """Compatibility validator; network requests use the engine's pinned resolver."""
     try:
-        parsed = urlsplit(url)
-        port = parsed.port
-    except ValueError as exc:
-        raise FeedSafetyError(f"Malformed URL: {exc}") from exc
-    schemes = ("https",) if require_https else ("https", "http")
-    if parsed.scheme.lower() not in schemes:
-        raise FeedSafetyError("Only allowed HTTP(S) feed URLs are accepted")
-    if not parsed.hostname or parsed.username or parsed.password:
-        raise FeedSafetyError("URL must have a hostname and no embedded credentials")
-    if port not in (None, 80, 443):
-        raise FeedSafetyError("Non-standard ports are blocked")
-    host = parsed.hostname.rstrip(".").lower()
-    if host == "localhost" or host.endswith(".localhost"):
-        raise FeedSafetyError("Local hostnames are blocked")
-    try:
-        addresses = {ipaddress.ip_address(host)}
-    except ValueError:
-        try:
-            addresses = {
-                ipaddress.ip_address(record[4][0])
-                for record in socket.getaddrinfo(
-                    host, port or (443 if parsed.scheme.lower() == "https" else 80),
-                    type=socket.SOCK_STREAM,
-                )
-            }
-        except OSError as exc:
-            raise FeedSafetyError(f"Hostname resolution failed: {exc}") from exc
-    if not addresses or any(not address.is_global for address in addresses):
-        raise FeedSafetyError("URL resolves to non-public or reserved IP address")
-    return url
+        return validate_public_url(url, require_https=require_https)
+    except UnsafeURL as exc:
+        raise FeedSafetyError(str(exc)) from exc
 
 
 def _get_bytes(
@@ -66,7 +38,6 @@ def _get_bytes(
     response_metadata: dict[str, Any] | None = None,
 ) -> tuple[bytes, str]:
     """Fetch RSS using the shared HTTP Engine and its cache/domain controls."""
-    _validate_url(url, require_https=require_https)
     manager = DomainManager(state_path or ".sssbot_rss_state.sqlite", domain_policy)
     try:
         with HTTPXTransport(
