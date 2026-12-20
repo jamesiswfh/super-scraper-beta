@@ -81,6 +81,7 @@ jobs:
           set -euo pipefail
           mkdir -p private-data/state private-data/research/rss/runs
           python - <<'PY'
+          import hashlib
           import json
           import os
           from collections import defaultdict
@@ -89,6 +90,7 @@ jobs:
           from urllib.parse import urlsplit
 
           from sssbot.rss import collect_feed_results, _dedupe_with_state
+          from sssbot.run_observations import write_rss_observations
           from sssbot.domain_manager import DomainManager
 
           limit_value = os.environ.get("FEED_LIMIT", "ALL").strip().upper()
@@ -168,6 +170,7 @@ jobs:
               next_feed_rotation[host] = (choice_index + 1) % len(choices)
 
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
+
           fresh = _dedupe_with_state(items, defaults["state_db"])
 
           # RSS is discovery-only. Full article acquisition belongs to the web scraper.
@@ -206,6 +209,14 @@ jobs:
           run_attempt = int(os.environ["RUN_ATTEMPT"])
           run_dir = Path("private-data/research/rss/runs") / now.strftime("%Y-%m-%d") / f"run-{run_id}-attempt-{run_attempt}"
           run_dir.mkdir(parents=True, exist_ok=False)
+
+          # Each collector run writes its own immutable observation file.
+          # The helper enforces exclusive creation and keeps the event schema covered by unit tests.
+          observation_path = run_dir / "observations.jsonl"
+          observations_written = write_rss_observations(
+              observation_path, items, run_id=run_id,
+              run_attempt=run_attempt, observed_at=now.isoformat(),
+          )
 
           with (run_dir / "new_entries.jsonl").open("w", encoding="utf-8") as handle:
               for item in safe_items:
@@ -255,6 +266,8 @@ jobs:
               "feed_counts": counts,
               "feed_outcomes": outcomes,
               "fetched_entries": len(items),
+              "observations_written": len(items),
+              "observations_file": observation_path.name,
               "new_entries": len(safe_items),
               "deduplicated_entries": len(items) - len(safe_items),
               "article_bodies_available": len(article_bodies),
@@ -334,6 +347,7 @@ jobs:
               "selected_feeds": [feed["name"] for feed in selected],
               "feed_counts": counts,
               "fetched_entries": len(items),
+              "observations_written": len(items),
               "new_entries": len(safe_items),
               "article_bodies_available": len(article_bodies),
               "article_bodies_from_rss": body_from_rss,
@@ -357,9 +371,9 @@ jobs:
           import json
           import os
           from pathlib import Path
-          from urllib.error import HTTPError
           from urllib.parse import quote
-          from urllib.request import Request, urlopen
+
+          from sssbot.github_contents_export import put_contents
 
           owner_repo = "jamesiswfh/scraper-data-beta"
           token = os.environ["DATA_REPO_TOKEN"]
@@ -392,35 +406,12 @@ jobs:
           for file_path in files:
               relative = file_path.relative_to(root).as_posix()
               api_path = f"https://api.github.com/repos/{owner_repo}/contents/{quote(relative, safe='/')}"
-              existing_sha = None
-              try:
-                  request = Request(api_path, headers=headers)
-                  with urlopen(request, timeout=30) as response:
-                      existing = json.load(response)
-                      existing_sha = existing.get("sha")
-              except HTTPError as error:
-                  if error.code != 404:
-                      raise
-
-              payload = {
-                  "message": f"rss: archive workflow run {os.environ['RUN_ID']} ({relative})",
-                  "content": base64.b64encode(file_path.read_bytes()).decode("ascii"),
-                  "branch": "main",
-              }
-              if existing_sha:
-                  payload["sha"] = existing_sha
-
-              request = Request(
-                  api_path,
-                  data=json.dumps(payload).encode("utf-8"),
-                  headers=headers,
-                  method="PUT",
+              commit_sha = put_contents(
+                  api_path, file_path.read_bytes(), headers=headers,
+                  message=f"archive run {os.environ.get('RUN_ID', 'unknown')} ({relative})",
               )
-              with urlopen(request, timeout=60) as response:
-                  result = json.load(response)
-              print(f"Exported {relative}: {result['commit']['sha']}")
+              print(f"Exported {relative}: {commit_sha}")
 
-          print(f"Exported {len(files)} private data files to {owner_repo}.")
           PY
 
       - name: Enforce at least one successful feed

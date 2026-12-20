@@ -104,9 +104,9 @@ def main() -> int:
     research_dir = private_root / "research/crypto/source-trials" / date_key / run_key
     raw_dir = private_root / "research/crypto/archive/raw" / f"{run_id}-attempt-{attempt}" / cfg["domain"]
     state_db = private_root / "state/crypto/sssbot_domains.sqlite"
-    ledger_path = private_root / "research/crypto/discovered-links.jsonl"
-    search_ledger_path = private_root / "research/crypto/search-results.jsonl"
-    acquisition_ledger_path = private_root / "research/crypto/acquisition-events.jsonl"
+    ledger_path = research_dir / "discovered-links.jsonl"
+    search_ledger_path = research_dir / "search-results.jsonl"
+    acquisition_ledger_path = research_dir / "acquisition-events.jsonl"
     research_dir.mkdir(parents=True, exist_ok=True)
     state_db.parent.mkdir(parents=True, exist_ok=True)
 
@@ -250,6 +250,8 @@ def main() -> int:
     report_path = research_dir / "report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if report.get("sources"):
+        # Keep each run's observations in its own immutable files. Never append
+        # to a cross-run ledger that another workflow may be updating.
         appended = append_events(ledger_path, report_events(report, run_id=run_id, run_attempt=attempt))
         search_appended = append_events(
             search_ledger_path, search_result_events(report, run_id=run_id, run_attempt=attempt)
@@ -257,10 +259,10 @@ def main() -> int:
         acquisition_appended = append_events(
             acquisition_ledger_path, acquisition_events(report, run_id=run_id, run_attempt=attempt)
         )
-        report["execution"]["ledgers"] = {
-            "discovered_links": {"path": ledger_path.as_posix(), "events_appended": appended, "append_only": True},
-            "search_results": {"path": search_ledger_path.as_posix(), "events_appended": search_appended, "append_only": True},
-            "acquisition_events": {"path": acquisition_ledger_path.as_posix(), "events_appended": acquisition_appended, "append_only": True},
+        report["execution"]["observations"] = {
+            "discovered_links": {"path": ledger_path.as_posix(), "events_written": appended, "immutable_per_run": True},
+            "search_results": {"path": search_ledger_path.as_posix(), "events_written": search_appended, "immutable_per_run": True},
+            "acquisition_events": {"path": acquisition_ledger_path.as_posix(), "events_written": acquisition_appended, "immutable_per_run": True},
         }
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

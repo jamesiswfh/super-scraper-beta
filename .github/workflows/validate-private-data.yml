@@ -1,0 +1,89 @@
+name: Validate private BOT data repository
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-private-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out public scraper repository
+        uses: actions/checkout@v4
+
+      - name: Check private repository credential
+        env:
+          DATA_REPO_TOKEN: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+        run: |
+          if [ -z "$DATA_REPO_TOKEN" ]; then
+            echo "::error::Missing BOT_DATA_REPO_TOKEN. Configure a fine-grained token with Contents read access to jamesiswfh/scraper-data-beta."
+            exit 1
+          fi
+
+      - name: Check out private data repository PR branch
+        uses: actions/checkout@v4
+        with:
+          repository: jamesiswfh/scraper-data-beta
+          ref: feature/per-run-jsonl-no-central-sql-ledger
+          token: ${{ secrets.BOT_DATA_REPO_TOKEN }}
+          path: private-data
+          persist-credentials: false
+
+      - name: Validate tracked JSON and JSONL files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          root = Path("private-data")
+          raw_paths = subprocess.check_output(
+              ["git", "-C", str(root), "ls-files", "-z", "--", "*.json", "*.jsonl"]
+          )
+          paths = raw_paths.decode("utf-8").split("\0")
+          checked_files = 0
+          checked_records = 0
+
+          for name in filter(None, paths):
+              path = root / name
+              if path.suffix == ".json":
+                  with path.open(encoding="utf-8") as handle:
+                      json.load(handle)
+                  checked_files += 1
+              elif path.suffix == ".jsonl":
+                  with path.open(encoding="utf-8") as handle:
+                      for line_number, line in enumerate(handle, 1):
+                          if not line.strip():
+                              continue
+                          value = json.loads(line)
+                          if not isinstance(value, dict):
+                              raise ValueError(
+                                  f"{name}:{line_number}: expected a JSON object"
+                              )
+                          checked_records += 1
+                  checked_files += 1
+
+          if not checked_files:
+              raise SystemExit("No tracked JSON or JSONL files were found.")
+          print(
+              f"Validated {checked_files} tracked JSON/JSONL files "
+              f"and {checked_records} JSONL records."
+          )
+          PY
+
+      - name: Validate per-run storage documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -qi 'immutable per-run JSONL' private-data/README.md
+          grep -q 'state/sssbot_rss_state.sqlite' private-data/README.md
+          grep -q 'state/crypto/sssbot_domains.sqlite' private-data/README.md

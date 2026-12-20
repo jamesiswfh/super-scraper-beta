@@ -136,6 +136,7 @@ jobs:
           RAW_DIR: ${{ steps.trial.outputs.raw_dir }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          PYTHONPATH: scraper
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -143,9 +144,9 @@ jobs:
           import json
           import os
           from pathlib import Path
-          from urllib.error import HTTPError
           from urllib.parse import quote
-          from urllib.request import Request, urlopen
+
+          from sssbot.github_contents_export import put_contents
 
           owner_repo = "jamesiswfh/scraper-data-beta"
           token = os.environ["DATA_REPO_TOKEN"]
@@ -159,9 +160,9 @@ jobs:
           candidates = [
               Path(os.environ["REPORT_PATH"]),
               root / "state/crypto/sssbot_domains.sqlite",
-              root / "research/crypto/discovered-links.jsonl",
-              root / "research/crypto/search-results.jsonl",
-              root / "research/crypto/acquisition-events.jsonl",
+              Path(os.environ["REPORT_PATH"]).parent / "discovered-links.jsonl",
+              Path(os.environ["REPORT_PATH"]).parent / "search-results.jsonl",
+              Path(os.environ["REPORT_PATH"]).parent / "acquisition-events.jsonl",
           ]
           raw_dir = Path(os.environ["RAW_DIR"])
           if raw_dir.exists():
@@ -177,27 +178,12 @@ jobs:
           for file_path in files:
               relative = file_path.relative_to(root).as_posix()
               api_path = f"https://api.github.com/repos/{owner_repo}/contents/{quote(relative, safe='/')}"
-              existing_sha = None
-              try:
-                  request = Request(api_path, headers=headers)
-                  with urlopen(request, timeout=30) as response:
-                      existing_sha = json.load(response).get("sha")
-              except HTTPError as error:
-                  if error.code != 404:
-                      raise
-              payload = {
-                  "message": f"web-scraper: archive run {os.environ['RUN_ID']} attempt {os.environ['RUN_ATTEMPT']} ({relative})",
-                  "content": base64.b64encode(file_path.read_bytes()).decode("ascii"),
-                  "branch": "main",
-              }
-              if existing_sha:
-                  payload["sha"] = existing_sha
-              request = Request(api_path, data=json.dumps(payload).encode("utf-8"),
-                                headers=headers, method="PUT")
-              with urlopen(request, timeout=90) as response:
-                  result = json.load(response)
-              print(f"Exported {relative}: {result['commit']['sha']}")
-          print(f"Exported {len(files)} file(s) to {owner_repo}.")
+              commit_sha = put_contents(
+                  api_path, file_path.read_bytes(), headers=headers,
+                  message=f"archive run {os.environ.get('RUN_ID', 'unknown')} ({relative})",
+              )
+              print(f"Exported {relative}: {commit_sha}")
+
           PY
 
       - name: Upload a copy of the trial output as an Actions artifact
