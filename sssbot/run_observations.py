@@ -46,11 +46,11 @@ def write_rss_observations(path: str | Path, items: Iterable[dict[str, Any]], *,
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     count = 0
-    with target.open("x", encoding="utf-8", newline="\\n") as handle:
+    with target.open("x", encoding="utf-8", newline="\n") as handle:
         for count, item in enumerate(items, start=1):
             event = rss_observation(
                 item, run_id=run_id, run_attempt=run_attempt,
                 position=count, observed_at=observed_at,
             )
-            handle.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\\n")
+            handle.write(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n")
     return count
