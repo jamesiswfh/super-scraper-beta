@@ -95,13 +95,16 @@ class _Controller:
         host = (urlsplit(url).hostname or "").lower().rstrip(".")
         if not any(host == allowed or host.endswith("." + allowed) for allowed in self.allowed_redirect_hosts):
             raise UnsafeURL(f"Redirect host {host!r} is outside the configured publisher allowlist")
-    def reserve(self, url, *, redirect=False):
+    def reserve(self, url, *, redirect=False, deadline=None):
         validate_public_url(url, require_https=self.require_https, resolve=False)
         parsed = urlsplit(url)
         host = parsed.hostname or ""
         port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
         try:
-            target = self.dns_resolver.resolve(host, port)
+            if isinstance(self.dns_resolver, PublicDNSResolver):
+                target = self.dns_resolver.resolve(host, port, deadline=deadline)
+            else:
+                target = self.dns_resolver.resolve(host, port)
             expected_host = PublicDNSResolver._normalise_hostname(host)
             if target.hostname != expected_host or target.port != port:
                 raise DNSResolutionError("DNS resolver returned a target for a different hostname or port")
@@ -226,7 +229,7 @@ class _SyncBase:
         original = validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
             _check_deadline(deadline)
-            target = self.c.reserve(current, redirect=hop > 0); response=None
+            target = self.c.reserve(current, redirect=hop > 0, deadline=deadline); response=None
             try:
                 _check_deadline(deadline)
                 response=send(method,current,self.c.headers(original,method),target,deadline)
