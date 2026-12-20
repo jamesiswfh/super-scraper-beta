@@ -180,7 +180,10 @@ jobs:
           observations = []
           for item in items:
               raw_url = item.get("url")
-              parsed_url = urlsplit(raw_url or "")
+              try:
+                  parsed_url = urlsplit(str(raw_url)) if raw_url else urlsplit("")
+              except ValueError:
+                  parsed_url = urlsplit("")
               observations.append({
                   "event_type": "feed_entry_discovered",
                   "discovered_by": "rss",
@@ -298,10 +301,6 @@ jobs:
               "link_ledger_stats": ledger_stats,
               "new_entries": len(safe_items),
               "deduplicated_entries": len(items) - len(safe_items),
-              "link_ledger_observations": len(observations),
-              "link_ledger_added": ledger_write["added"],
-              "link_ledger_already_present": ledger_write["already_present"],
-              "link_ledger_stats": ledger_stats,
               "article_bodies_available": len(article_bodies),
               "article_bodies_from_rss": body_from_rss,
               "article_bodies_fetched_from_pages": 0,
@@ -379,6 +378,10 @@ jobs:
               "selected_feeds": [feed["name"] for feed in selected],
               "feed_counts": counts,
               "fetched_entries": len(items),
+              "link_ledger_observations": len(observations),
+              "link_ledger_added": ledger_write["added"],
+              "link_ledger_already_present": ledger_write["already_present"],
+              "link_ledger_stats": ledger_stats,
               "new_entries": len(safe_items),
               "article_bodies_available": len(article_bodies),
               "article_bodies_from_rss": body_from_rss,
