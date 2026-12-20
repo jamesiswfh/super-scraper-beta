@@ -105,9 +105,10 @@ class PublicDNSResolver:
                 elif address in six_to_four:
                     embedded.append(ipaddress.IPv4Address((int(address) >> 80) & 0xffffffff))
                 elif address in teredo:
-                    # RFC 4380 stores the client IPv4 address in complemented form.
+                    # RFC 4380 stores the client IPv4 address, complemented,
+                    # in the low 32 bits. The preceding fields are server,
+                    # flags and port—not another embedded IPv4 address.
                     embedded.append(ipaddress.IPv4Address((~int(address)) & 0xffffffff))
-                    embedded.append(ipaddress.IPv4Address((int(address) >> 64) & 0xffffffff))
 
             for inner in embedded:
                 if not inner.is_global:
