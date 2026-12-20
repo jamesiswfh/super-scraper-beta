@@ -240,7 +240,7 @@ jobs:
                       "run_id": run_id,
                       "run_attempt": run_attempt,
                   }
-                  handle.write(json.dumps(observation, ensure_ascii=False, sort_keys=True) + "\\n")
+                  handle.write(json.dumps(observation, ensure_ascii=False, sort_keys=True) + "\n")
 
           with (run_dir / "new_entries.jsonl").open("w", encoding="utf-8") as handle:
               for item in safe_items:
@@ -290,8 +290,6 @@ jobs:
               "feed_counts": counts,
               "feed_outcomes": outcomes,
               "fetched_entries": len(items),
-              "observations_written": len(items),
-              "observations_file": observation_path.name,
               "observations_written": len(items),
               "observations_file": observation_path.name,
               "new_entries": len(safe_items),
@@ -373,6 +371,7 @@ jobs:
               "selected_feeds": [feed["name"] for feed in selected],
               "feed_counts": counts,
               "fetched_entries": len(items),
+              "observations_written": len(items),
               "new_entries": len(safe_items),
               "article_bodies_available": len(article_bodies),
               "article_bodies_from_rss": body_from_rss,
