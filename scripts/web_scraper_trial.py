@@ -259,10 +259,10 @@ def main() -> int:
         acquisition_appended = append_events(
             acquisition_ledger_path, acquisition_events(report, run_id=run_id, run_attempt=attempt)
         )
-        report["execution"]["ledgers"] = {
-            "discovered_links": {"path": ledger_path.as_posix(), "events_appended": appended, "append_only": True},
-            "search_results": {"path": search_ledger_path.as_posix(), "events_appended": search_appended, "append_only": True},
-            "acquisition_events": {"path": acquisition_ledger_path.as_posix(), "events_appended": acquisition_appended, "append_only": True},
+        report["execution"]["observations"] = {
+            "discovered_links": {"path": ledger_path.as_posix(), "events_written": appended, "immutable_per_run": True},
+            "search_results": {"path": search_ledger_path.as_posix(), "events_written": search_appended, "immutable_per_run": True},
+            "acquisition_events": {"path": acquisition_ledger_path.as_posix(), "events_written": acquisition_appended, "immutable_per_run": True},
         }
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
