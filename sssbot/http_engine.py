@@ -243,7 +243,7 @@ class _SyncBase:
         original = validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
             _check_deadline(deadline)
-            target = await self.c.reserve_async(current, redirect=hop > 0, deadline=deadline); response=None
+            target = self.c.reserve(current, redirect=hop > 0, deadline=deadline); response=None
             try:
                 _check_deadline(deadline)
                 response=send(method,current,self.c.headers(original,method),target,deadline)
@@ -392,7 +392,7 @@ class _AsyncBase:
         original=validate_public_url(url,require_https=self.c.require_https,resolve=False); current=original
         for hop in range(self.c.max_redirects+1):
             _check_deadline(deadline)
-            target = self.c.reserve(current, redirect=hop > 0, deadline=deadline); response=None
+            target = await self.c.reserve_async(current, redirect=hop > 0, deadline=deadline); response=None
             try:
                 _check_deadline(deadline)
                 response=await send(method,current,self.c.headers(original,method),target,deadline)
