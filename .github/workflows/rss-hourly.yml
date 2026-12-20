@@ -90,6 +90,9 @@ jobs:
 
           from sssbot.rss import collect_feed_results, _dedupe_with_state
           from sssbot.domain_manager import DomainManager
+          import sys
+          sys.path.insert(0, "private-data")
+          from link_ledger import LinkLedger
 
           limit_value = os.environ.get("FEED_LIMIT", "ALL").strip().upper()
           if limit_value == "ALL":
@@ -169,6 +172,40 @@ jobs:
 
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
           fresh = _dedupe_with_state(items, defaults["state_db"])
+
+          # Record EVERY fetched feed entry in the private authoritative Link Ledger,
+          # including repeats already present in the RSS-specific archive state.
+          ledger_path = Path("private-data/state/link-ledger.sqlite")
+          ledger = LinkLedger(ledger_path)
+          observations = []
+          for item in items:
+              raw_url = item.get("url")
+              parsed_url = urlsplit(raw_url or "")
+              observations.append({
+                  "event_type": "feed_entry_discovered",
+                  "discovered_by": "rss",
+                  "provider": "rss_atom",
+                  "url": raw_url,
+                  "title": item.get("title"),
+                  "publisher": parsed_url.hostname,
+                  "source_domain": parsed_url.hostname,
+                  "feed_name": item.get("feed_name"),
+                  "feed_url": item.get("configured_feed_url") or item.get("feed_url"),
+                  "final_feed_url": item.get("final_feed_url") or item.get("feed_url"),
+                  "entry_id": item.get("entry_id"),
+                  "published": item.get("published"),
+                  "summary": item.get("summary"),
+                  "observed_at": item.get("collected_at") or datetime.now(timezone.utc).isoformat(),
+                  "run_id": os.environ["RUN_ID"],
+                  "run_attempt": int(os.environ["RUN_ATTEMPT"]),
+                  "decision": "accepted",
+              })
+          ledger_write = ledger.append_many(observations, source_file="rss-hourly")
+          ledger_stats = ledger.stats()
+          # Flush SQLite WAL before the database file is exported to the private repo.
+          import sqlite3
+          with sqlite3.connect(ledger_path) as ledger_db:
+              ledger_db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
           # RSS is discovery-only. Full article acquisition belongs to the web scraper.
           queue_file = Path("private-data/state/article_body_queue.jsonl")
@@ -255,8 +292,16 @@ jobs:
               "feed_counts": counts,
               "feed_outcomes": outcomes,
               "fetched_entries": len(items),
+              "link_ledger_observations": len(observations),
+              "link_ledger_added": ledger_write["added"],
+              "link_ledger_already_present": ledger_write["already_present"],
+              "link_ledger_stats": ledger_stats,
               "new_entries": len(safe_items),
               "deduplicated_entries": len(items) - len(safe_items),
+              "link_ledger_observations": len(observations),
+              "link_ledger_added": ledger_write["added"],
+              "link_ledger_already_present": ledger_write["already_present"],
+              "link_ledger_stats": ledger_stats,
               "article_bodies_available": len(article_bodies),
               "article_bodies_from_rss": body_from_rss,
               "article_bodies_fetched_from_pages": 0,
@@ -375,6 +420,7 @@ jobs:
               root / "research/rss/INDEX.md",
               root / "state/rss_rotation.json",
               root / "state/sssbot_rss_state.sqlite",
+              root / "state/link-ledger.sqlite",
               root / "state/article_body_queue.jsonl",
               root / "state/robots_cache.json",
           ]
