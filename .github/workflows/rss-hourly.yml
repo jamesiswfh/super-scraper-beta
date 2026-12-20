@@ -371,10 +371,9 @@ jobs:
           import json
           import os
           from pathlib import Path
-          from urllib.error import HTTPError
           from urllib.parse import quote
-          from urllib.request import Request, urlopen
-          import time
+
+          from sssbot.github_contents_export import put_contents
 
           owner_repo = "jamesiswfh/scraper-data-beta"
           token = os.environ["DATA_REPO_TOKEN"]
@@ -407,45 +406,11 @@ jobs:
           for file_path in files:
               relative = file_path.relative_to(root).as_posix()
               api_path = f"https://api.github.com/repos/{owner_repo}/contents/{quote(relative, safe='/')}"
-              encoded_content = base64.b64encode(file_path.read_bytes()).decode("ascii")
-              for attempt in range(6):
-                  existing_sha = None
-                  try:
-                      request = Request(api_path + "?ref=main", headers=headers)
-                      with urlopen(request, timeout=30) as response:
-                          existing_sha = json.load(response).get("sha")
-                  except HTTPError as error:
-                      if error.code != 404:
-                          raise
-
-                  payload = {
-                      "message": f"archive run {os.environ.get('RUN_ID', 'unknown')} ({relative})",
-                      "content": encoded_content,
-                      "branch": "main",
-                  }
-                  if existing_sha:
-                      payload["sha"] = existing_sha
-
-                  request = Request(
-                      api_path,
-                      data=json.dumps(payload).encode("utf-8"),
-                      headers=headers,
-                      method="PUT",
-                  )
-                  try:
-                      with urlopen(request, timeout=90) as response:
-                          result = json.load(response)
-                      print(f"Exported {relative}: {result['commit']['sha']}")
-                      break
-                  except HTTPError as error:
-                      # Different collectors write different immutable paths. A
-                      # concurrent commit can still move the private repo branch;
-                      # refresh the latest path SHA and retry the same file.
-                      if error.code != 409 or attempt == 5:
-                          raise
-                      time.sleep(min(2 ** attempt, 15))
-              else:
-                  raise RuntimeError(f"Could not export {relative} after retries")
+              commit_sha = put_contents(
+                  api_path, file_path.read_bytes(), headers=headers,
+                  message=f"archive run {os.environ.get('RUN_ID', 'unknown')} ({relative})",
+              )
+              print(f"Exported {relative}: {commit_sha}")
 
           PY
 
