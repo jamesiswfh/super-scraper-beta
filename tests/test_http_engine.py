@@ -8,9 +8,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+import time
 from sssbot.domain_manager import AcquisitionDeferred, DomainManager
 from sssbot.dns_resolver import ResolvedTarget
-from sssbot.http_engine import HTTPResult, UnsafeURL, _Controller, _PinnedSyncBackend, _PinnedAsyncBackend, HTTPXTransport, AsyncHTTPXTransport, validate_public_url
+from sssbot.http_engine import HTTPResult, UnsafeURL, UnsupportedContentEncoding, _validate_content_encoding, _DeadlineSyncStream, _DeadlineAsyncStream, _Controller, _PinnedSyncBackend, _PinnedAsyncBackend, HTTPXTransport, AsyncHTTPXTransport, validate_public_url
 
 class _FakeDNSResolver:
     def resolve(self, hostname, port):
@@ -200,6 +201,124 @@ class HTTPXPoolIntegrationTests(unittest.TestCase):
         self.assertEqual(seen, [("93.184.216.34", self.port)])
         self.assertEqual(self.Handler.observed_host, f"example.test:{self.port}")
         self.assertEqual(self.Handler.observed_sni, "example.test")
+
+
+
+class DeadlineAndEncodingTests(unittest.TestCase):
+    def test_compressed_content_encodings_are_rejected(self):
+        for encoding in ("gzip", "br", "gzip, br"):
+            with self.subTest(encoding=encoding):
+                with self.assertRaises(UnsupportedContentEncoding):
+                    _validate_content_encoding({"content-encoding": encoding})
+
+    def test_identity_or_missing_content_encoding_is_allowed(self):
+        _validate_content_encoding({})
+        _validate_content_encoding({"content-encoding": "identity"})
+
+    def test_sync_stream_clamps_io_timeout_to_absolute_deadline(self):
+        class Stream:
+            timeout = None
+            def read(self, size, timeout=None):
+                self.timeout = timeout
+                return b"x"
+            def write(self, data, timeout=None):
+                self.timeout = timeout
+            def get_extra_info(self, info): return None
+            def close(self): pass
+        stream = Stream()
+        deadline = time.monotonic() + 0.2
+        wrapped = _DeadlineSyncStream(stream, deadline)
+        wrapped.read(1, timeout=10)
+        self.assertGreater(stream.timeout, 0)
+        self.assertLessEqual(stream.timeout, 0.2)
+        time.sleep(0.21)
+        with self.assertRaises(Exception):
+            wrapped.read(1, timeout=10)
+
+    def test_async_stream_clamps_io_timeout_to_absolute_deadline(self):
+        import asyncio
+        class Stream:
+            timeout = None
+            async def read(self, size, timeout=None):
+                self.timeout = timeout
+                return b"x"
+            async def write(self, data, timeout=None):
+                self.timeout = timeout
+            def get_extra_info(self, info): return None
+            async def aclose(self): pass
+        async def run():
+            stream = Stream()
+            deadline = time.monotonic() + 0.2
+            wrapped = _DeadlineAsyncStream(stream, deadline)
+            await wrapped.read(1, timeout=10)
+            self.assertGreater(stream.timeout, 0)
+            self.assertLessEqual(stream.timeout, 0.2)
+            await asyncio.sleep(0.21)
+            with self.assertRaises(Exception):
+                await wrapped.read(1, timeout=10)
+        asyncio.run(run())
+
+
+class RedirectFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.manager = DomainManager(
+            str(Path(self.tmp.name) / "redirect.sqlite"),
+            {"minimum_interval_seconds": 0, "maximum_requests_per_hour": 10},
+        )
+        self.transport = HTTPXTransport(
+            self.manager, http2=False, require_https=True,
+            dns_resolver=_FakeDNSResolver(), max_redirects=4,
+        )
+
+    def tearDown(self):
+        self.transport.close()
+        self.tmp.cleanup()
+
+    class Response:
+        def __init__(self, status, headers=None):
+            self.status_code = status
+            self.headers = headers or {}
+
+    @staticmethod
+    def chunks(_response):
+        return iter(())
+
+    @staticmethod
+    def close(_response):
+        pass
+
+    def test_each_redirect_hop_is_resolved_and_sent_separately(self):
+        responses = [
+            self.Response(301, {"location": "https://second.example/next"}),
+            self.Response(302, {"location": "https://third.example/final"}),
+            self.Response(200, {"content-type": "text/plain"}),
+        ]
+        sent = []
+        def send(method, url, headers, target, deadline):
+            sent.append((url, target.hostname, deadline))
+            return responses.pop(0)
+        result = self.transport._fetch(
+            "https://first.example/start", "GET", send,
+            self.chunks, self.close,
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual([x[1] for x in sent],
+                         ["first.example", "second.example", "third.example"])
+        self.assertTrue(all(x[2] == sent[0][2] for x in sent))
+
+    def test_redirect_to_private_resolution_is_blocked_before_second_send(self):
+        responses = [self.Response(302, {"location": "https://mixed.example/private"})]
+        sent = []
+        def send(method, url, headers, target, deadline):
+            sent.append(url)
+            return responses.pop(0)
+        with self.assertRaises(UnsafeURL):
+            self.transport._fetch(
+                "https://first.example/start", "GET", send,
+                self.chunks, self.close,
+            )
+        self.assertEqual(len(sent), 1)
 
 
 class ControllerTests(unittest.TestCase):
