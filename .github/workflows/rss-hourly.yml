@@ -171,7 +171,6 @@ jobs:
               next_feed_rotation[host] = (choice_index + 1) % len(choices)
 
           items, outcomes = collect_feed_results({"defaults": defaults, "feeds": selected})
-          fresh = _dedupe_with_state(items, defaults["state_db"])
 
           # Record EVERY fetched feed entry in the private authoritative Link Ledger,
           # including repeats already present in the RSS-specific archive state.
@@ -209,6 +208,10 @@ jobs:
           import sqlite3
           with sqlite3.connect(ledger_path) as ledger_db:
               ledger_db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+          # Keep the existing RSS-local state for compatibility with historical
+          # run exports; it is no longer the cross-collector source of truth.
+          fresh = _dedupe_with_state(items, defaults["state_db"])
 
           # RSS is discovery-only. Full article acquisition belongs to the web scraper.
           queue_file = Path("private-data/state/article_body_queue.jsonl")
