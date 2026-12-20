@@ -130,7 +130,7 @@ class PublicDNSResolver:
         """Independently apply the public-address policy to an address collection."""
         return cls._validate_addresses(addresses)
 
-    def resolve(self, hostname: str, port: int = 443) -> ResolvedTarget:
+    def resolve(self, hostname: str, port: int = 443, *, deadline: float | None = None) -> ResolvedTarget:
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise DNSResolutionError("Invalid destination port")
         host = self._normalise_hostname(hostname)
@@ -156,8 +156,13 @@ class PublicDNSResolver:
         ttls: list[int] = []
         for record_type in ("A", "AAAA"):
             try:
+                remaining = self.lifetime
+                if deadline is not None:
+                    remaining = min(remaining, deadline - time.monotonic())
+                    if remaining <= 0:
+                        raise DNSResolutionError("Total HTTP request deadline exceeded during DNS resolution")
                 answer = self._resolver.resolve(
-                    host, record_type, lifetime=self.lifetime,
+                    host, record_type, lifetime=remaining,
                     search=False, raise_on_no_answer=False,
                 )
             except dns.resolver.NXDOMAIN as exc:
